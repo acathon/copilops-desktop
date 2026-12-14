@@ -8,9 +8,10 @@
   display: none;
 }
 
+/* Flex column: the optional warning may be absent without the composer taking the free space. */
 .inner {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-direction: column;
   gap: var(--space-4);
   min-block-size: 100%;
   max-inline-size: 820px;
@@ -57,6 +58,7 @@
 }
 
 .conversation {
+  flex: 1;
   display: grid;
   place-items: center;
 }

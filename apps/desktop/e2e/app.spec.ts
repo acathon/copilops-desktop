@@ -13,7 +13,15 @@ const runtimePath =
     'debug',
     'copilops-runtime.exe',
   );
-const shots = path.join(appDir, 'test-results', 'screenshots');
+// Milestone screenshots are committed (pnpm screenshots sets these to docs/screenshots/<phase>
+// and a neutral folder root, so no personal path appears in the images).
+const shots = process.env.COPILOPS_SCREENSHOT_DIR ?? path.join(appDir, 'test-results', 'screenshots');
+const tempRoot = process.env.COPILOPS_E2E_ROOT ?? os.tmpdir();
+
+async function screenshot(page: Page, name: string): Promise<void> {
+  mkdirSync(shots, { recursive: true });
+  await page.screenshot({ path: path.join(shots, `${name}.png`) });
+}
 
 function runtimePids(): Set<number> {
   const out = execFileSync('tasklist', ['/FO', 'CSV', '/NH', '/FI', 'IMAGENAME eq copilops-runtime.exe'], {
@@ -47,7 +55,13 @@ async function mockNativeDialogs(app: ElectronApplication, folder: string): Prom
   }, folder);
 }
 
-async function addProject(app: ElectronApplication, page: Page, folder: string, name: string): Promise<void> {
+async function addProject(
+  app: ElectronApplication,
+  page: Page,
+  folder: string,
+  name: string,
+  shotName?: string,
+): Promise<void> {
   await mockNativeDialogs(app, folder);
   await page.getByRole('button', { name: 'Add project' }).first().click();
   const dialog = page.getByRole('dialog', { name: 'Add project' });
@@ -55,13 +69,15 @@ async function addProject(app: ElectronApplication, page: Page, folder: string, 
   await dialog.getByRole('button', { name: 'Choose folder…' }).click();
   await expect(dialog.getByLabel('Project folder')).toHaveValue(folder);
   await dialog.getByLabel('Name').fill(name);
+  if (shotName) await screenshot(page, shotName);
   await dialog.getByRole('button', { name: 'Add project' }).click();
   await expect(dialog).toBeHidden();
   await expect(page.getByRole('tab', { name, selected: true })).toBeVisible();
 }
 
 function tempDir(tag: string): string {
-  return mkdtempSync(path.join(os.tmpdir(), `copilops-e2e-${tag}-`));
+  mkdirSync(tempRoot, { recursive: true });
+  return mkdtempSync(path.join(tempRoot, `${tag}-`));
 }
 
 test('renderer is sandboxed and the shell enforces its security baseline', async () => {
@@ -125,8 +141,7 @@ test('renderer is sandboxed and the shell enforces its security baseline', async
     expect(page.url()).toBe('app://copilops/index.html');
     expect(app.windows()).toHaveLength(1);
 
-    mkdirSync(shots, { recursive: true });
-    await page.screenshot({ path: path.join(shots, 'welcome.png') });
+    await screenshot(page, '01-welcome');
   } finally {
     await app.close();
   }
@@ -139,7 +154,7 @@ test('projects persist across restarts and each tab keeps its own state', async 
   const before = runtimePids();
 
   let { app, page } = await launch(userData);
-  await addProject(app, page, repoA, 'Alpha');
+  await addProject(app, page, repoA, 'Alpha', '02-add-project-dialog');
   await addProject(app, page, repoB, 'Beta');
   await expect(page.getByTestId('project-list').getByRole('button')).toHaveCount(2);
 
@@ -157,7 +172,11 @@ test('projects persist across restarts and each tab keeps its own state', async 
   await page.keyboard.press('Control+Tab');
   await expect(page.getByRole('tab', { name: 'Beta', selected: true })).toBeVisible();
 
-  await page.screenshot({ path: path.join(shots, 'projects.png') });
+  await screenshot(page, '03-project-workspace');
+  await page.getByRole('button', { name: 'Context panel' }).click();
+  await expect(page.getByRole('complementary', { name: 'Context' })).toBeHidden();
+  await screenshot(page, '04-context-panel-collapsed');
+  await page.getByRole('button', { name: 'Context panel' }).click();
   await page.waitForTimeout(600); // let debounced settings writes land
   await app.close();
 
@@ -185,6 +204,7 @@ test('the app reconnects after the runtime crashes', async () => {
 
     await expect(page.getByTestId('runtime-status')).toHaveText('Reconnecting…', { timeout: 10_000 });
     await expect(page.getByRole('status')).toContainText('Reconnecting');
+    await screenshot(page, '05-runtime-reconnecting');
     await expect(page.getByTestId('runtime-status')).toHaveText('Runtime connected', { timeout: 20_000 });
     await expect(page.getByTestId('project-list').getByRole('button', { name: 'Survivor' })).toBeVisible();
   } finally {

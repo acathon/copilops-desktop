@@ -19,6 +19,7 @@
     "test": "pnpm -r --if-present test",
     "verify": "pnpm protocol:check && pnpm rust:fmt && pnpm rust:test && pnpm typecheck && pnpm test",
     "e2e": "pnpm build && pnpm --filter copilops-desktop e2e",
+    "screenshots": "node scripts/milestone-screenshots.mjs",
     "postinstall": "node node_modules/electron/install.js"
   },
   "devDependencies": {
