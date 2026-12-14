@@ -12,10 +12,14 @@
 
 use super::{ChatProvider, DEFAULT_MODEL, TurnEvent, TurnRequest};
 use async_trait::async_trait;
+use copilops_protocol::ExecutionMode;
 use copilops_protocol::{CopilotStatus, ModelInfo};
 use copilot_sdk::hooks::{HookEvent, HookOutput, PreToolUseOutput, SessionHooks};
 use copilot_sdk::session::Session;
-use copilot_sdk::{Client, ClientMode, CreateSessionOptions, ResumeSessionOptions, SessionId};
+use copilot_sdk::{
+    AgentMode, Client, ClientMode, CreateSessionOptions, MessageOptions, ResumeSessionOptions,
+    SessionId,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -422,8 +426,12 @@ impl ChatProvider for CopilotProvider {
         let client = self.client().await?;
         let (session, created) = self.session_for(&client, &request).await?;
         let mut events = session.subscribe();
+        let agent_mode = match request.execution_mode {
+            ExecutionMode::Ask => AgentMode::Interactive,
+            ExecutionMode::Plan => AgentMode::Plan,
+        };
         session
-            .send(request.prompt.as_str())
+            .send(MessageOptions::new(request.prompt.as_str()).with_agent_mode(agent_mode))
             .await
             .map_err(|e| format!("Could not send the message to Copilot: {e}"))?;
         let (tx, rx) = mpsc::channel(256);

@@ -12,6 +12,7 @@ export const COMMANDS = [
   'project.list',
   'project.create',
   'project.get',
+  'project.set_pinned',
   'settings.get',
   'settings.set',
   'copilot.get_status',
@@ -31,6 +32,7 @@ export const RENDERER_COMMANDS = [
   'project.list',
   'project.create',
   'project.get',
+  'project.set_pinned',
   'settings.get',
   'settings.set',
   'copilot.get_status',
@@ -46,6 +48,7 @@ export type RendererCommand = (typeof RENDERER_COMMANDS)[number];
 export const EVENT_TYPES = [
   'runtime.status_changed',
   'project.created',
+  'project.updated',
   'setting.changed',
   'conversation.created',
   'conversation.message_added',
@@ -56,6 +59,22 @@ export const EVENT_TYPES = [
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
+/**
+ * The two working modes. A Work conversation has no project and no repository
+ * context; a Code conversation belongs to exactly one project.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SessionType".
+ */
+export type SessionType = 'work' | 'code';
+/**
+ * How the agent should handle a message. Tools stay denied in every mode until
+ * the harness authorizes them (Phase 5).
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ExecutionMode".
+ */
+export type ExecutionMode = 'ask' | 'plan';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "MessageRole".
@@ -102,6 +121,8 @@ export interface ProtocolTypes {
   project_get_request: ProjectGetRequest;
   project_get_result: ProjectGetResult;
   project_list_result: ProjectListResult;
+  project_result: ProjectResult;
+  project_set_pinned_request: ProjectSetPinnedRequest;
   rpc_failure: RpcFailure;
   rpc_request: RpcRequest;
   rpc_success: RpcSuccess;
@@ -129,7 +150,7 @@ export interface Conversation {
   id: string;
   model?: string | null;
   project_id?: string | null;
-  session_type: string;
+  session_type: SessionType;
   title: string;
   updated_at: string;
 }
@@ -145,7 +166,10 @@ export interface ConversationCancelRequest {
  * via the `definition` "ConversationCreateRequest".
  */
 export interface ConversationCreateRequest {
-  project_id: string;
+  /**
+   * The project of a Code conversation; omit it for a Work conversation.
+   */
+  project_id?: string | null;
   title?: string | null;
 }
 /**
@@ -172,10 +196,15 @@ export interface ConversationGetResult {
  * via the `definition` "Message".
  */
 export interface Message {
+  /**
+   * Project files attached to a user message, relative to the project folder.
+   */
+  attachments: string[];
   content: string;
   conversation_id: string;
   created_at: string;
   error?: string | null;
+  execution_mode?: ExecutionMode | null;
   id: string;
   model?: string | null;
   role: MessageRole;
@@ -195,7 +224,18 @@ export interface StreamingTurn {
  * via the `definition` "ConversationListRequest".
  */
 export interface ConversationListRequest {
-  project_id: string;
+  /**
+   * At most this many, most recently updated first (default 200).
+   */
+  limit?: number | null;
+  /**
+   * Only this project's conversations.
+   */
+  project_id?: string | null;
+  /**
+   * Only conversations of this mode.
+   */
+  session_type?: SessionType | null;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -344,6 +384,10 @@ export interface Project {
   description?: string | null;
   id: string;
   name: string;
+  /**
+   * Pinned to the top of the sidebar.
+   */
+  pinned: boolean;
   repository_path: string;
   status: ProjectStatus;
   updated_at: string;
@@ -391,6 +435,21 @@ export interface ProjectGetResult {
  */
 export interface ProjectListResult {
   projects: Project[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ProjectResult".
+ */
+export interface ProjectResult {
+  project: Project;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ProjectSetPinnedRequest".
+ */
+export interface ProjectSetPinnedRequest {
+  pinned: boolean;
+  project_id: string;
 }
 /**
  * Failed JSON-RPC response. `id` is null when the request id could not be read.
@@ -476,8 +535,13 @@ export interface RpcSuccess {
  * via the `definition` "SendMessageRequest".
  */
 export interface SendMessageRequest {
+  /**
+   * Files to attach: absolute paths inside the conversation's project folder.
+   */
+  attachments?: string[];
   content: string;
   conversation_id: string;
+  execution_mode?: ExecutionMode | null;
   model?: string | null;
 }
 /**

@@ -332,7 +332,7 @@ fn project_lifecycle_persists_across_restarts() {
 
     let status = rt.request("app.get_status", json!({}));
     assert_eq!(status["result"]["project_count"], 1);
-    assert_eq!(status["result"]["schema_version"], 2);
+    assert_eq!(status["result"]["schema_version"], 3);
 }
 
 #[test]
@@ -542,6 +542,116 @@ fn conversation_turn_streams_and_persists() {
     );
     assert_eq!(got["result"]["messages"].as_array().unwrap().len(), 4);
     assert_eq!(got["result"]["conversation"]["model"], "fake-fast");
+}
+
+fn deltas_of(events: &[Value]) -> String {
+    events
+        .iter()
+        .filter(|e| e["event_type"] == "conversation.message_delta")
+        .map(|e| e["payload"]["delta"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn work_and_code_modes_attachments_and_pins() {
+    let dir = temp_dir("workspace");
+    let data = dir.join("data");
+    let mut rt = Runtime::started(&data);
+    let project_id = create_project(&mut rt, &dir, "shell");
+
+    // A Work conversation has no project; plan mode reaches the provider.
+    let work = rt.request("conversation.create", json!({}));
+    assert_eq!(
+        work["result"]["conversation"]["session_type"], "work",
+        "{work}"
+    );
+    assert!(work["result"]["conversation"]["project_id"].is_null());
+    let work_id = work["result"]["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": work_id, "content": "draft a plan", "execution_mode": "plan"}),
+    );
+    assert_eq!(
+        sent["result"]["user_message"]["execution_mode"], "plan",
+        "{sent}"
+    );
+    let events = rt.events_until("conversation.turn_finished");
+    assert_eq!(deltas_of(&events), "[plan] You said: draft a plan");
+    assert!(
+        data.join("work").is_dir(),
+        "work conversations get an empty folder"
+    );
+
+    // Work conversations cannot attach files.
+    let refused = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": work_id, "content": "x", "attachments": [dir.join("shell").join("notes.md").to_string_lossy()]}),
+    );
+    assert_eq!(
+        refused["error"]["data"]["error_code"], "validation.failed",
+        "{refused}"
+    );
+
+    // Listing by project, by mode, and everything.
+    let code_id = create_conversation(&mut rt, &project_id);
+    let works = rt.request("conversation.list", json!({"session_type": "work"}));
+    let works = works["result"]["conversations"].as_array().unwrap().clone();
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0]["id"], work_id.as_str());
+    let code = rt.request("conversation.list", json!({"project_id": project_id}));
+    assert_eq!(code["result"]["conversations"][0]["id"], code_id.as_str());
+    assert_eq!(code["result"]["conversations"][0]["session_type"], "code");
+    let all = rt.request("conversation.list", json!({"limit": 10}));
+    assert_eq!(all["result"]["conversations"].as_array().unwrap().len(), 2);
+
+    // A project file is read by the runtime and appended to the prompt; files
+    // outside the project are refused.
+    let repo = dir.join("shell");
+    std::fs::write(repo.join("notes.md"), "remember the milk\n").unwrap();
+    std::fs::write(dir.join("outside.txt"), "secret").unwrap();
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": code_id, "content": "read it", "attachments": [repo.join("notes.md").to_string_lossy()]}),
+    );
+    assert_eq!(
+        sent["result"]["user_message"]["attachments"],
+        json!(["notes.md"]),
+        "{sent}"
+    );
+    assert_eq!(sent["result"]["user_message"]["content"], "read it");
+    let events = rt.events_until("conversation.turn_finished");
+    assert!(deltas_of(&events).contains("remember the milk"));
+    let outside = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": code_id, "content": "leak", "attachments": [dir.join("outside.txt").to_string_lossy()]}),
+    );
+    assert_eq!(
+        outside["error"]["data"]["error_code"], "validation.failed",
+        "{outside}"
+    );
+
+    // Pinning is persisted and announced.
+    let pinned = rt.request(
+        "project.set_pinned",
+        json!({"project_id": project_id, "pinned": true}),
+    );
+    assert_eq!(pinned["result"]["project"]["pinned"], true, "{pinned}");
+    rt.events_until("project.updated");
+    drop(rt);
+    let mut rt = Runtime::started(&data);
+    let list = rt.request("project.list", json!({}));
+    assert_eq!(list["result"]["projects"][0]["pinned"], true);
+    let missing = rt.request(
+        "project.set_pinned",
+        json!({"project_id": "0190a0b2-0000-7000-8000-000000000000", "pinned": true}),
+    );
+    assert_eq!(
+        missing["error"]["data"]["error_code"], "project.not_found",
+        "{missing}"
+    );
 }
 
 #[test]

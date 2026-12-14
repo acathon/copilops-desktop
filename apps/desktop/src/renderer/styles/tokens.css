@@ -68,7 +68,7 @@
   --shadow-elevated: 0 16px 40px light-dark(rgb(15 23 42 / 0.14), rgb(0 0 0 / 0.55));
 
   /* Layout */
-  --header-height: 44px;
+  --header-height: 40px;
   --reading-width: 760px;
   --control-min-size: 28px;
 

@@ -16,9 +16,9 @@ use copilops_protocol::{
     Ack, EVENT_METHOD, ErrorCode, EventEnvelope, EventsResyncRequest, EventsResyncResult,
     HandshakeRequest, HandshakeResult, JSONRPC_VERSION, MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
     Project, ProjectCreateRequest, ProjectCreateResult, ProjectGetRequest, ProjectGetResult,
-    ProjectListResult, ProjectStatus, RpcFailure, RpcRequest, RpcSuccess,
-    SUPPORTED_PROTOCOL_VERSIONS, SettingsGetRequest, SettingsGetResult, SettingsSetRequest,
-    StatusResult, commands, events as event_types,
+    ProjectListResult, ProjectResult, ProjectSetPinnedRequest, ProjectStatus, RpcFailure,
+    RpcRequest, RpcSuccess, SUPPORTED_PROTOCOL_VERSIONS, SettingsGetRequest, SettingsGetResult,
+    SettingsSetRequest, StatusResult, commands, events as event_types,
 };
 use copilops_protocol::{
     ConversationCancelRequest, ConversationGetRequest, ConversationListRequest, ConversationResult,
@@ -28,6 +28,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -106,6 +107,7 @@ fn runs_inline(server: &Server, bytes: &[u8]) -> bool {
 pub async fn serve<R, W>(
     db: Database,
     provider: Arc<dyn ChatProvider>,
+    work_dir: PathBuf,
     mut reader: R,
     writer: W,
 ) -> AppResult<()>
@@ -117,7 +119,12 @@ where
     let writer_task = tokio::spawn(write_lines(writer, rx));
     let sink = EventSink(tx.clone());
     let server = Arc::new(Server {
-        conversations: ConversationService::new(db.clone(), Arc::clone(&provider), sink.clone()),
+        conversations: ConversationService::new(
+            db.clone(),
+            Arc::clone(&provider),
+            sink.clone(),
+            work_dir,
+        ),
         db,
         started: Instant::now(),
         session: Mutex::new(Session::default()),
@@ -243,6 +250,7 @@ fn is_mutating(method: &str) -> bool {
     matches!(
         method,
         commands::PROJECT_CREATE
+            | commands::PROJECT_SET_PINNED
             | commands::SETTINGS_SET
             | commands::CONVERSATION_CREATE
             | commands::CONVERSATION_SEND_MESSAGE
@@ -371,6 +379,7 @@ impl Server {
             }
             commands::PROJECT_CREATE => self.project_create(parse(payload)?).await,
             commands::PROJECT_GET => self.project_get(parse(payload)?).await,
+            commands::PROJECT_SET_PINNED => self.project_set_pinned(parse(payload)?).await,
             commands::SETTINGS_GET => self.settings_get(parse(payload)?).await,
             commands::SETTINGS_SET => self.settings_set(parse(payload)?).await,
             commands::COPILOT_GET_STATUS => {
@@ -390,7 +399,7 @@ impl Server {
             }
             commands::CONVERSATION_LIST => {
                 let request: ConversationListRequest = parse(payload)?;
-                Outcome::of(self.conversations.list(&request.project_id).await?)
+                Outcome::of(self.conversations.list(request).await?)
             }
             commands::CONVERSATION_GET => {
                 let request: ConversationGetRequest = parse(payload)?;
@@ -547,6 +556,7 @@ impl Server {
             repository_path,
             default_branch: None,
             status: ProjectStatus::Active,
+            pinned: false,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -591,6 +601,37 @@ impl Server {
             project,
             repository_available,
         })
+    }
+
+    async fn project_set_pinned(&self, req: ProjectSetPinnedRequest) -> AppResult<Outcome> {
+        validation::uuid("project_id", &req.project_id)?;
+        let now = now_rfc3339();
+        let (project, event) = self
+            .db
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                if projects::get(&tx, &req.project_id)?.is_none() {
+                    return Err(AppError::not_found(
+                        "project.not_found",
+                        "Project not found",
+                    ));
+                }
+                projects::set_pinned(&tx, &req.project_id, req.pinned, &now)?;
+                let project = projects::get(&tx, &req.project_id)?
+                    .ok_or_else(|| AppError::not_found("project.not_found", "Project not found"))?;
+                let event = events::append(
+                    &tx,
+                    event_types::PROJECT_UPDATED,
+                    Some(&project.id),
+                    json!({ "project": &project }),
+                )?;
+                tx.commit()?;
+                Ok((project, event))
+            })
+            .await?;
+        let mut outcome = Outcome::of(ProjectResult { project })?;
+        outcome.events.push(event);
+        Ok(outcome)
     }
 
     /// Validates a settings scope: `global` or an existing project id.

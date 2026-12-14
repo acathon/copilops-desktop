@@ -3,12 +3,19 @@
 // validates payload semantics authoritatively.
 import { BrowserWindow, dialog, type IpcMainInvokeEvent, ipcMain, nativeTheme } from 'electron';
 import { parseRendererRequest, type RequestOutcome } from '@copilops/protocol';
-import { IPC, type RuntimeStateInfo, type ShellMessage, THEMES, type ThemeName } from '../shared/bridge';
+import {
+  IPC,
+  MAX_SELECTED_FILES,
+  type RuntimeStateInfo,
+  type ShellMessage,
+  THEMES,
+  type ThemeName,
+} from '../shared/bridge';
 import type { Logger, RuntimeSupervisor } from './runtime-supervisor';
 import { isTrustedFrame } from './security';
 
 /** Header height shared with the renderer (`--header-height`). */
-export const HEADER_HEIGHT = 44;
+export const HEADER_HEIGHT = 40;
 
 export const WINDOW_COLORS: Record<ThemeName, { background: string; symbols: string }> = {
   dark: { background: '#0f141b', symbols: '#c5cdd8' },
@@ -61,6 +68,19 @@ export function registerIpc(supervisor: RuntimeSupervisor, origins: Set<string>,
     };
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     return result.canceled ? null : (result.filePaths[0] ?? null);
+  });
+
+  ipcMain.handle(IPC.selectFiles, async (event, defaultPath: unknown): Promise<string[]> => {
+    if (!trusted(event)) return [];
+    const window = BrowserWindow.fromWebContents(event.sender);
+    const options: Electron.OpenDialogOptions = {
+      title: 'Attach files',
+      properties: ['openFile', 'multiSelections', 'dontAddToRecent'],
+      // Only a starting folder; the runtime decides which files may be attached.
+      ...(typeof defaultPath === 'string' && defaultPath.length > 0 && defaultPath.length <= 1024 ? { defaultPath } : {}),
+    };
+    const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? [] : result.filePaths.slice(0, MAX_SELECTED_FILES);
   });
 
   ipcMain.handle(IPC.getRuntimeState, (event): RuntimeStateInfo | null => {

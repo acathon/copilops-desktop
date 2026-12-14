@@ -14,7 +14,7 @@ export interface Bounds {
   initial: number;
 }
 
-export const SIDEBAR_BOUNDS: Bounds = { min: 220, max: 400, initial: 272 };
+export const SIDEBAR_BOUNDS: Bounds = { min: 200, max: 360, initial: 248 };
 export const CONTEXT_BOUNDS: Bounds = { min: 260, max: 480, initial: 320 };
 
 /** The context panel starts closed: the conversation gets the space. */

@@ -28,6 +28,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "conversation_provider",
         sql: include_str!("../../migrations/0002_conversation_provider.sql"),
     },
+    Migration {
+        version: 3,
+        name: "workspace",
+        sql: include_str!("../../migrations/0003_workspace.sql"),
+    },
 ];
 
 /// Highest schema version this build understands.

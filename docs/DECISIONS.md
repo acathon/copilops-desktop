@@ -92,6 +92,12 @@ Record significant decisions here. Each decision should include date, status, co
 - Decision: The repository pins `stable-x86_64-pc-windows-gnu` in `rust-toolchain.toml`. C dependencies compile with MinGW-w64 GCC (UCRT flavour, to match the modern Windows CRT).
 - Consequences: No Visual Studio needed. Debugging uses gdb/lldb rather than the Visual Studio debugger. Every new native dependency must be checked on the GNU target (Copilot SDK and MXC SDK are checked in Phase 0). The shipped runtime must not depend on MinGW DLLs at run time (static libgcc/winpthread, verified in packaging tests). Authenticode signing is unaffected. Cargo output goes outside the checkout (`scripts/cargo.mjs` sets `CARGO_TARGET_DIR` to `%LOCALAPPDATA%\copilops-dev\target`) because build scripts written inside the checkout were blocked from executing on the dev machine.
 
+## ADR-018 — Work / Code shell and runtime-read attachments
+- Status: Accepted (product-owner brief "Match Claude Desktop and Mistral Vibe UI", 2026-12-15)
+- Context: The first conversation UI was project-centric with a central sign-in card and did not follow the reference products' composition. The schema already allowed project-less conversations (`conversation.project_id` nullable, `session_type IN ('work','code')`).
+- Decision: One shell with two modes. Work conversations have no project and run Copilot in an empty CopilOps-owned folder; Code conversations belong to one project. Navigation (New, Search, Projects, Library, Agents, Tasks, Integrations, Skills), pinned projects (migration 0003, `project.set_pinned`), back/forward history and a Plan execution mode (Copilot `AgentMode::Plan`; tools stay denied) are added. File attachments are picked in a native dialog, but the runtime reads them: only regular UTF-8 files inside the conversation's project, at most 5 × 256 KB, are appended to the prompt. The renderer cannot make the runtime read outside the project, and Copilot never receives a path to open.
+- Consequences: The renderer derives per-project and Work lists from one conversation list. Tasks, Skills and MCP integrations show honest empty states until orchestration, the harness and integrations exist (Phases 4–7). The Agent Dashboard is a page, not the whole application.
+
 ## Open decisions
 - Exact Windows sandbox provider (ADR-014 spike).
 - Copilot runtime launch mode and redistribution terms (ADR-013 spike).

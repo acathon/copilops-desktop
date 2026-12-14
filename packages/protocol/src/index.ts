@@ -24,6 +24,8 @@ import {
   type ProjectGetRequest,
   type ProjectGetResult,
   type ProjectListResult,
+  type ProjectResult,
+  type ProjectSetPinnedRequest,
   RENDERER_COMMANDS,
   type RendererCommand,
   type SettingsGetRequest,
@@ -45,6 +47,7 @@ export interface CommandMap {
   'project.list': { request: Empty; result: ProjectListResult };
   'project.create': { request: ProjectCreateRequest; result: ProjectCreateResult };
   'project.get': { request: ProjectGetRequest; result: ProjectGetResult };
+  'project.set_pinned': { request: ProjectSetPinnedRequest; result: ProjectResult };
   'settings.get': { request: SettingsGetRequest; result: SettingsGetResult };
   'settings.set': { request: SettingsSetRequest; result: Ack };
   'copilot.get_status': { request: CopilotGetStatusRequest; result: CopilotStatus };

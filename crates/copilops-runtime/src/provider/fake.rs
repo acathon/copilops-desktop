@@ -4,6 +4,7 @@
 
 use super::{ChatProvider, DEFAULT_MODEL, TurnEvent, TurnRequest};
 use async_trait::async_trait;
+use copilops_protocol::ExecutionMode;
 use copilops_protocol::{CopilotStatus, ModelInfo};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -78,7 +79,11 @@ impl ChatProvider for FakeProvider {
             } else {
                 15
             };
-            let reply = format!("You said: {}", request.prompt.trim());
+            let mode = match request.execution_mode {
+                ExecutionMode::Plan => "[plan] ",
+                ExecutionMode::Ask => "",
+            };
+            let reply = format!("{mode}You said: {}", request.prompt.trim());
             let mut sent = String::new();
             for word in reply.split_inclusive(' ') {
                 tokio::time::sleep(Duration::from_millis(delay)).await;

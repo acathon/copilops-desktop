@@ -5,7 +5,7 @@ pub mod copilot;
 pub mod fake;
 
 use async_trait::async_trait;
-use copilops_protocol::CopilotStatus;
+use copilops_protocol::{CopilotStatus, ExecutionMode};
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 
@@ -20,6 +20,8 @@ pub struct TurnRequest {
     pub provider_session_id: Option<String>,
     pub working_directory: PathBuf,
     pub model: String,
+    pub execution_mode: ExecutionMode,
+    /// The user's message with any attached project files appended.
     pub prompt: String,
 }
 

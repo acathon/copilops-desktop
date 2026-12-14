@@ -2,7 +2,7 @@
 // The runtime uses its deterministic fake provider here (COPILOPS_PROVIDER=fake,
 // honoured only by unpackaged debug builds), so these tests spend no Copilot credits.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { type ElectronApplication, _electron as electron, expect, type Page, test } from '@playwright/test';
@@ -19,6 +19,7 @@ const runtimePath =
 // and a neutral folder root, so no personal path appears in the images).
 const shots = process.env.COPILOPS_SCREENSHOT_DIR ?? path.join(appDir, 'test-results', 'screenshots');
 const tempRoot = process.env.COPILOPS_E2E_ROOT ?? os.tmpdir();
+const GREETING = /^(Good (morning|afternoon|evening)|Working late), fake-user$/;
 
 async function screenshot(page: Page, name: string): Promise<void> {
   mkdirSync(shots, { recursive: true });
@@ -56,13 +57,14 @@ async function launch(
 }
 
 /** Replaces native dialogs in the main process so tests never block on them. */
-async function mockNativeDialogs(app: ElectronApplication, folder: string): Promise<void> {
-  await app.evaluate(({ dialog }, chosen) => {
-    dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [chosen] })) as typeof dialog.showOpenDialog;
+async function mockNativeDialogs(app: ElectronApplication, chosen: string): Promise<void> {
+  await app.evaluate(({ dialog }, picked) => {
+    dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [picked] })) as typeof dialog.showOpenDialog;
     dialog.showMessageBox = (async () => ({ response: 1, checkboxChecked: false })) as typeof dialog.showMessageBox;
-  }, folder);
+  }, chosen);
 }
 
+/** Adds a project from the Projects page; the app opens it as a Code tab. */
 async function addProject(
   app: ElectronApplication,
   page: Page,
@@ -71,7 +73,8 @@ async function addProject(
   shotName?: string,
 ): Promise<void> {
   await mockNativeDialogs(app, folder);
-  await page.getByRole('button', { name: 'Add project' }).first().click();
+  await page.getByTestId('nav-projects').click();
+  await page.getByTestId('projects-add').click();
   const dialog = page.getByRole('dialog', { name: 'Add project' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'Choose folder…' }).click();
@@ -88,11 +91,22 @@ function tempDir(tag: string): string {
   return mkdtempSync(path.join(tempRoot, `${tag}-`));
 }
 
+async function send(page: Page, text: string): Promise<void> {
+  const input = page.getByTestId('composer-input');
+  await input.fill(text);
+  await input.press('Enter');
+}
+
 test('renderer is sandboxed and the shell enforces its security baseline', async () => {
   const { app, page } = await launch(tempDir('security'));
   try {
     await mockNativeDialogs(app, os.tmpdir());
     expect(page.url()).toBe('app://copilops/index.html');
+
+    // First launch: the Work home screen, greeting the signed-in account.
+    await expect(page.getByTestId('greeting')).toHaveText(GREETING);
+    await expect(page.getByTestId('account')).toContainText('fake-user');
+    await screenshot(page, '01-work-home');
 
     const globals = await page.evaluate(() => {
       const w = window as unknown as Record<string, unknown>;
@@ -107,7 +121,7 @@ test('renderer is sandboxed and the shell enforces its security baseline', async
       require: 'undefined',
       process: 'undefined',
       module: 'undefined',
-      bridge: ['getRuntimeState', 'onMessage', 'request', 'selectDirectory', 'setTheme'],
+      bridge: ['getRuntimeState', 'onMessage', 'request', 'selectDirectory', 'selectFiles', 'setTheme'],
     });
 
     // CSP: inline script does not run; the renderer cannot reach the network.
@@ -148,35 +162,56 @@ test('renderer is sandboxed and the shell enforces its security baseline', async
     await page.waitForTimeout(500);
     expect(page.url()).toBe('app://copilops/index.html');
     expect(app.windows()).toHaveLength(1);
-
-    await screenshot(page, '01-welcome');
   } finally {
     await app.close();
   }
 });
 
-test('conversations stream, persist, stop on request and follow the theme', async () => {
+test('work and code conversations, attachments, plan mode, search and history', async () => {
   const userData = tempDir('conversations');
   const before = runtimePids();
   let { app, page } = await launch(userData);
-  await addProject(app, page, tempDir('repo-alpha'), 'Alpha', '02-add-project-dialog');
-  const alpha = page.getByRole('tabpanel', { name: 'Alpha' });
-  await expect(alpha.getByRole('heading', { level: 1 })).toContainText('What are we working on in Alpha?');
-  await screenshot(page, '03-new-conversation');
 
-  // Send a message: it streams in, then the conversation appears in the sidebar.
-  await alpha.getByTestId('composer-input').fill('Summarize the **architecture** of this repo');
-  await alpha.getByTestId('composer-input').press('Enter');
-  await expect(alpha.getByTestId('user-message')).toHaveText('Summarize the **architecture** of this repo');
-  await expect(alpha.getByTestId('assistant-message')).toContainText('You said: Summarize the architecture of this repo');
-  await expect(page.getByTestId('conversation-list').getByRole('button')).toHaveText([
-    'Summarize the **architecture** of this repo',
-  ]);
-  await screenshot(page, '04-conversation');
+  // Work: a conversation without a project streams in and lands in Recents.
+  await send(page, 'Plan the **launch** checklist');
+  const conversation = page.getByTestId('conversation');
+  await expect(conversation.getByTestId('user-message')).toHaveText('Plan the **launch** checklist');
+  await expect(conversation.getByTestId('assistant-message')).toContainText('You said: Plan the launch checklist');
+  await expect(page.getByTestId('conversation-item')).toHaveText(['Plan the **launch** checklist']);
+  await expect(page.getByTestId('header-title')).toHaveText('Plan the **launch** checklist');
+  await screenshot(page, '02-work-conversation');
+
+  // Code: adding a project opens it as a tab on its home screen.
+  const repo = tempDir('repo-alpha');
+  writeFileSync(path.join(repo, 'notes.md'), 'Remember the release window.\n');
+  await page.getByTestId('mode-code').click();
+  await expect(page.getByTestId('home')).toContainText('Code conversations are tied to a project');
+  await addProject(app, page, repo, 'Alpha', '03-add-project-dialog');
+  const alpha = page.getByRole('tabpanel', { name: 'Alpha' });
+  await expect(alpha.getByTestId('greeting')).toHaveText(GREETING);
+  await expect(alpha.getByTestId('project-picker')).toContainText('Alpha');
+  await screenshot(page, '04-code-home');
+
+  // Attach a project file and ask in Plan mode: the runtime reads the file into the prompt.
+  await mockNativeDialogs(app, path.join(repo, 'notes.md'));
+  await alpha.getByTestId('composer-add').click();
+  await page.getByTestId('attach-files').click();
+  await expect(alpha.getByTestId('attachment-chip')).toHaveText('notes.md');
+  await alpha.getByTestId('mode-menu').click();
+  await page.getByTestId('execution-plan').click();
+  await expect(alpha.getByTestId('mode-menu')).toContainText('Plan');
+  await send(page, 'Review this file');
+  await expect(alpha.getByTestId('user-message')).toHaveText('Review this file');
+  await expect(alpha.getByLabel('Message details')).toContainText('Plan');
+  await expect(alpha.getByLabel('Message details')).toContainText('notes.md');
+  await expect(alpha.getByTestId('assistant-message')).toContainText('[plan] You said: Review this file');
+  await expect(alpha.getByTestId('assistant-message')).toContainText('Remember the release window.');
+  await screenshot(page, '05-code-conversation');
 
   // Stop a slow reply: the partial answer is kept and marked as stopped.
-  await alpha.getByTestId('composer-input').fill('[slow] walk me through every module one by one please');
-  await alpha.getByTestId('composer-input').press('Enter');
+  await alpha.getByTestId('mode-menu').click();
+  await page.getByTestId('execution-ask').click();
+  await send(page, '[slow] walk me through every module one by one please');
   await expect(alpha.getByTestId('streaming-message')).toContainText('You', { timeout: 10_000 });
   await alpha.getByRole('button', { name: 'Stop response' }).click();
   await expect(alpha.getByText('Stopped before completion.')).toBeVisible();
@@ -191,25 +226,61 @@ test('conversations stream, persist, stop on request and follow the theme', asyn
   await expect(beta.getByTestId('composer-input')).toHaveValue('Draft for Beta');
   await page.getByRole('tab', { name: 'Alpha' }).click();
 
-  // Theme switch: light mode with the native caption buttons following along.
-  await page.getByRole('button', { name: 'Switch to light theme' }).click();
+  // Pin a project from the sidebar.
+  await page.getByRole('button', { name: 'Pin Alpha' }).first().click();
+  await expect(page.getByRole('button', { name: 'Unpin Alpha' }).first()).toBeVisible();
+
+  // Library lists both modes; Back returns to the conversation.
+  await page.getByTestId('nav-library').click();
+  const library = page.getByTestId('page-library');
+  await expect(library.getByRole('button', { name: /Plan the \*\*launch\*\* checklist/ })).toBeVisible();
+  await library.getByRole('button', { name: 'Work', exact: true }).click();
+  await expect(library.getByRole('listitem')).toHaveCount(1);
+  await library.getByRole('button', { name: 'All', exact: true }).click();
+  await screenshot(page, '06-library');
+  await page.getByTestId('nav-back').click();
+  await expect(alpha.getByTestId('assistant-message')).toHaveCount(2);
+
+  // Search (Ctrl+K) opens the Work conversation.
+  await page.keyboard.press('Control+k');
+  const search = page.getByTestId('search-dialog');
+  await expect(search).toBeVisible();
+  await search.getByTestId('search-input').fill('launch');
+  await screenshot(page, '07-search');
+  await page.keyboard.press('Enter');
+  await expect(search).toBeHidden();
+  await expect(page.getByTestId('mode-work')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('conversation').getByTestId('user-message')).toHaveText('Plan the **launch** checklist');
+
+  // Agents and Integrations show the real provider state.
+  await page.getByTestId('nav-agents').click();
+  await expect(page.getByTestId('agent-copilot')).toContainText('Connected');
+  await page.getByTestId('nav-integrations').click();
+  await expect(page.getByTestId('integration-copilot')).toContainText('Signed in as fake-user');
+  await screenshot(page, '08-integrations');
+
+  // Theme: light mode, then the diagnostics panel.
+  await page.getByTestId('mode-code').click();
+  await page.getByRole('button', { name: 'Use light theme' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  await screenshot(page, '05-conversation-light');
-  await page.getByRole('button', { name: 'Context panel' }).click();
+  await screenshot(page, '09-code-conversation-light');
+  await page.getByRole('button', { name: 'Diagnostics panel' }).click();
   await expect(page.getByRole('complementary', { name: 'Context' })).toBeVisible();
-  await screenshot(page, '06-context-panel-light');
-  await page.getByRole('button', { name: 'Context panel' }).click();
+  await screenshot(page, '10-diagnostics-light');
+  await page.getByRole('button', { name: 'Diagnostics panel' }).click();
   await page.waitForTimeout(600); // let debounced settings writes land
   await app.close();
   await expect.poll(() => [...runtimePids()].filter((pid) => !before.has(pid)).length, { timeout: 10_000 }).toBe(0);
 
-  // Restart: projects, tabs, theme and conversations are restored.
+  // Restart: mode, tabs, pins, theme and conversations are restored.
   ({ app, page } = await launch(userData));
   try {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.getByTestId('mode-code')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('tab', { name: 'Alpha', selected: true })).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Beta' })).toBeVisible();
-    await page.getByTestId('conversation-list').getByRole('button').first().click();
+    await expect(page.getByRole('button', { name: 'Unpin Alpha' }).first()).toBeVisible();
+    await page.getByTestId('conversation-item').first().click();
     await expect(page.getByRole('tabpanel', { name: 'Alpha' }).getByTestId('user-message')).toHaveCount(2);
   } finally {
     await app.close();
@@ -221,12 +292,12 @@ test('the app explains what is missing when the Copilot CLI is not installed', a
     COPILOPS_COPILOT_CLI: path.join(os.tmpdir(), 'not-installed', 'copilot.exe'),
   });
   try {
-    await addProject(app, page, tempDir('repo-no-cli'), 'Gamma');
-    const card = page.getByTestId('copilot-sign-in');
-    await expect(card.getByRole('heading')).toHaveText('GitHub Copilot CLI needed');
-    await expect(card).toContainText('was not found');
+    const notice = page.getByTestId('copilot-notice');
+    await expect(notice).toContainText('GitHub Copilot CLI was not found');
+    await expect(notice.getByRole('button', { name: 'Check again' })).toBeVisible();
     await expect(page.getByTestId('account')).toContainText('Copilot CLI not found');
-    await screenshot(page, '07-copilot-cli-missing');
+    await expect(page.getByRole('button', { name: 'Send message' })).toHaveAttribute('aria-disabled', 'true');
+    await screenshot(page, '11-copilot-cli-missing');
   } finally {
     await app.close();
   }
@@ -242,9 +313,9 @@ test('the app reconnects after the runtime crashes', async () => {
     execFileSync('taskkill', ['/PID', String(spawned[0]), '/F']);
 
     await expect(page.getByText('Connection to the runtime was lost. Reconnecting…')).toBeVisible({ timeout: 10_000 });
-    await screenshot(page, '08-runtime-reconnecting');
+    await screenshot(page, '12-runtime-reconnecting');
     await expect(page.getByTestId('account')).toHaveAttribute('data-runtime-state', 'connected', { timeout: 20_000 });
-    await expect(page.getByTestId('project-list').getByRole('button', { name: 'Survivor' })).toBeVisible();
+    await expect(page.getByTestId('project-item').filter({ hasText: 'Survivor' })).toBeVisible();
   } finally {
     await app.close();
   }

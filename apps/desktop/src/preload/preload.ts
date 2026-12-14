@@ -12,6 +12,9 @@ const bridge: CopilopsBridge = {
   selectDirectory() {
     return ipcRenderer.invoke(IPC.selectDirectory);
   },
+  selectFiles(defaultPath) {
+    return ipcRenderer.invoke(IPC.selectFiles, defaultPath);
+  },
   getRuntimeState() {
     return ipcRenderer.invoke(IPC.getRuntimeState);
   },

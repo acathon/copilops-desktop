@@ -114,6 +114,9 @@ Sources:
 3. Every session installs a CopilOps `PermissionHandler` and `SessionHooks` that forward to the harness. Unknown tools are denied.
 4. Built-in shell/write tools are excluded or restricted; effectful operations are offered as CopilOps tools (`Tool::with_handler`) executed by Rust under policy.
 5. Provider events are normalized into the events in §5 and persisted.
+6. Execution mode (Phase 3 shell): each message is sent with `MessageOptions::with_agent_mode` — `ask` maps to `AgentMode::Interactive`, `plan` to `AgentMode::Plan`. `Autopilot` and `Shell` are not offered: tools stay denied until the harness exists, so those modes could not do what they promise.
+7. Work conversations have no project; their sessions use an empty CopilOps-owned working directory (`<data dir>\work`) so no repository instructions or files are picked up.
+8. Attachments are not passed as SDK `Attachment::File` paths (the CLI would read them itself). The runtime reads the user-picked project files after its own checks and appends them to the prompt text, so the decision about what leaves the project stays in Rust.
 
 ### 8.2 Open questions
 - Exact launch command for an externally spawned Copilot runtime (`from_streams`) versus a launcher shim through `SpawnedProcessOptions`: Phase 2 spike.

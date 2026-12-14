@@ -1,0 +1,77 @@
+.windowNav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.chromeButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  app-region: no-drag;
+}
+
+.chromeButton:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.chromeButton:disabled {
+  color: var(--text-muted);
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Segmented Work / Code switch. */
+.modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--surface-subtle);
+  app-region: no-drag;
+}
+
+.modes[data-compact="true"] {
+  inline-size: 152px;
+}
+
+.mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  block-size: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.mode:hover:not([aria-pressed="true"]) {
+  color: var(--text-primary);
+}
+
+.mode[aria-pressed="true"] {
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-subtle);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chromeButton,
+  .mode {
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+}

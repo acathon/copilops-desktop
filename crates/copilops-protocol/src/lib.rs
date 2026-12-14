@@ -28,6 +28,7 @@ pub mod commands {
     pub const PROJECT_LIST: &str = "project.list";
     pub const PROJECT_CREATE: &str = "project.create";
     pub const PROJECT_GET: &str = "project.get";
+    pub const PROJECT_SET_PINNED: &str = "project.set_pinned";
     pub const SETTINGS_GET: &str = "settings.get";
     pub const SETTINGS_SET: &str = "settings.set";
     pub const COPILOT_GET_STATUS: &str = "copilot.get_status";
@@ -47,6 +48,7 @@ pub mod commands {
         PROJECT_LIST,
         PROJECT_CREATE,
         PROJECT_GET,
+        PROJECT_SET_PINNED,
         SETTINGS_GET,
         SETTINGS_SET,
         COPILOT_GET_STATUS,
@@ -66,6 +68,7 @@ pub mod commands {
         PROJECT_LIST,
         PROJECT_CREATE,
         PROJECT_GET,
+        PROJECT_SET_PINNED,
         SETTINGS_GET,
         SETTINGS_SET,
         COPILOT_GET_STATUS,
@@ -82,6 +85,8 @@ pub mod commands {
 pub mod events {
     pub const RUNTIME_STATUS_CHANGED: &str = "runtime.status_changed";
     pub const PROJECT_CREATED: &str = "project.created";
+    /// Persisted: project metadata changed (for example pinned or unpinned).
+    pub const PROJECT_UPDATED: &str = "project.updated";
     pub const SETTING_CHANGED: &str = "setting.changed";
     /// Persisted: a conversation was created.
     pub const CONVERSATION_CREATED: &str = "conversation.created";
@@ -99,6 +104,7 @@ pub mod events {
     pub const ALL: &[&str] = &[
         RUNTIME_STATUS_CHANGED,
         PROJECT_CREATED,
+        PROJECT_UPDATED,
         SETTING_CHANGED,
         CONVERSATION_CREATED,
         CONVERSATION_MESSAGE_ADDED,
@@ -305,6 +311,8 @@ pub struct Project {
     pub repository_path: String,
     pub default_branch: Option<String>,
     pub status: ProjectStatus,
+    /// Pinned to the top of the sidebar.
+    pub pinned: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -340,6 +348,18 @@ pub struct ProjectGetResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectListResult {
     pub projects: Vec<Project>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSetPinnedRequest {
+    pub project_id: String,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectResult {
+    pub project: Project,
 }
 
 /// `scope` is `"global"` or a project id.
@@ -415,12 +435,32 @@ pub struct CopilotGetStatusRequest {
 // Conversations
 // ---------------------------------------------------------------------------
 
+/// The two working modes. A Work conversation has no project and no repository
+/// context; a Code conversation belongs to exactly one project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionType {
+    Work,
+    Code,
+}
+
+/// How the agent should handle a message. Tools stay denied in every mode until
+/// the harness authorizes them (Phase 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionMode {
+    /// Answer the request directly.
+    Ask,
+    /// Produce a plan before any change is made.
+    Plan,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Conversation {
     pub id: String,
     pub project_id: Option<String>,
     pub title: String,
-    pub session_type: String,
+    pub session_type: SessionType,
     pub model: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -451,13 +491,18 @@ pub struct Message {
     pub status: MessageStatus,
     pub error: Option<String>,
     pub model: Option<String>,
+    /// Project files attached to a user message, relative to the project folder.
+    pub attachments: Vec<String>,
+    pub execution_mode: Option<ExecutionMode>,
     pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationCreateRequest {
-    pub project_id: String,
+    /// The project of a Code conversation; omit it for a Work conversation.
+    #[serde(default)]
+    pub project_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
 }
@@ -470,7 +515,15 @@ pub struct ConversationResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationListRequest {
-    pub project_id: String,
+    /// Only this project's conversations.
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// Only conversations of this mode.
+    #[serde(default)]
+    pub session_type: Option<SessionType>,
+    /// At most this many, most recently updated first (default 200).
+    #[serde(default)]
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -505,6 +558,11 @@ pub struct SendMessageRequest {
     pub content: String,
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub execution_mode: Option<ExecutionMode>,
+    /// Files to attach: absolute paths inside the conversation's project folder.
+    #[serde(default)]
+    pub attachments: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -562,6 +620,8 @@ pub struct ProtocolTypes {
     project_get_request: ProjectGetRequest,
     project_get_result: ProjectGetResult,
     project_list_result: ProjectListResult,
+    project_set_pinned_request: ProjectSetPinnedRequest,
+    project_result: ProjectResult,
     settings_get_request: SettingsGetRequest,
     settings_get_result: SettingsGetResult,
     settings_set_request: SettingsSetRequest,

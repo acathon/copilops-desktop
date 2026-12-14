@@ -2,8 +2,9 @@
 // bubbles; assistant replies render as Markdown with a small action row.
 import type { Message } from '@copilops/protocol';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { attachmentLabel } from './Composer';
 import { CopyButton, Markdown } from './Markdown';
-import { WarningIcon } from './icons';
+import { FileIcon, PlanIcon, WarningIcon } from './icons';
 import styles from './Transcript.module.css';
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -29,12 +30,42 @@ function AssistantMessage({ message }: { message: Message }) {
   );
 }
 
+function UserMessage({ message, projectRoot }: { message: Message; projectRoot: string | null }) {
+  const plan = message.execution_mode === 'plan';
+  return (
+    <div className={styles.userRow}>
+      {plan || message.attachments.length > 0 ? (
+        <ul className={styles.userMeta} aria-label="Message details">
+          {plan ? (
+            <li className={styles.badge}>
+              <PlanIcon size={13} />
+              Plan
+            </li>
+          ) : null}
+          {message.attachments.map((path) => (
+            <li key={path} className={styles.badge} title={path}>
+              <FileIcon size={12} />
+              <span className={styles.badgeMono}>{attachmentLabel(path, projectRoot)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <p className={styles.userBubble} data-testid="user-message">
+        {message.content}
+      </p>
+    </div>
+  );
+}
+
 export interface TranscriptProps {
   messages: Message[];
   streaming: { turnId: string; content: string } | null;
+  /** The reply in progress answers a Plan-mode message. */
+  planning?: boolean;
+  projectRoot: string | null;
 }
 
-export function Transcript({ messages, streaming }: TranscriptProps) {
+export function Transcript({ messages, streaming, planning = false, projectRoot }: TranscriptProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const [announcement, setAnnouncement] = useState('');
@@ -64,11 +95,7 @@ export function Transcript({ messages, streaming }: TranscriptProps) {
       <div className={styles.column} role="log" aria-busy={streaming ? true : undefined} data-testid="transcript">
         {messages.map((message) =>
           message.role === 'user' ? (
-            <div key={message.id} className={styles.userRow}>
-              <p className={styles.userBubble} data-testid="user-message">
-                {message.content}
-              </p>
-            </div>
+            <UserMessage key={message.id} message={message} projectRoot={projectRoot} />
           ) : (
             <AssistantMessage key={message.id} message={message} />
           ),
@@ -80,7 +107,7 @@ export function Transcript({ messages, streaming }: TranscriptProps) {
             ) : (
               <p className={styles.thinking}>
                 <span className={styles.pulse} aria-hidden="true" />
-                Thinking…
+                {planning ? 'Planning…' : 'Thinking…'}
               </p>
             )}
           </article>
