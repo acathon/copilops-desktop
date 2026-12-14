@@ -1,0 +1,103 @@
+.wrap {
+  display: grid;
+  gap: var(--space-2);
+  inline-size: min(100% - 2 * var(--space-5), var(--reading-width));
+  margin-inline: auto;
+}
+
+.composer {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-2) var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  background: var(--surface-input);
+  box-shadow: var(--shadow-composer);
+}
+
+.composer:focus-within {
+  border-color: color-mix(in oklab, var(--accent) 55%, var(--border-strong));
+}
+
+.input {
+  inline-size: 100%;
+  min-block-size: 24px;
+  max-block-size: 40vh;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--text-body);
+  line-height: 1.55;
+  resize: none;
+  outline: none;
+  field-sizing: content;
+}
+
+.input::placeholder {
+  color: var(--text-muted);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.model {
+  min-block-size: 30px;
+  max-inline-size: 220px;
+  padding: 0 var(--space-3);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.model:hover {
+  color: var(--text-primary);
+}
+
+.round {
+  display: grid;
+  place-items: center;
+  inline-size: 34px;
+  block-size: 34px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.round:hover:not([aria-disabled="true"]) {
+  background: var(--accent-strong);
+}
+
+.round[aria-disabled="true"] {
+  background: var(--surface-active);
+  color: var(--text-muted);
+}
+
+.stop {
+  background: var(--text-primary);
+  color: var(--surface-app);
+}
+
+.stop:hover {
+  background: var(--text-secondary) !important;
+}
+
+.disclaimer {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .round,
+  .composer {
+    transition: background-color 120ms ease, border-color 120ms ease;
+  }
+}

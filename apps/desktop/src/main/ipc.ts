@@ -1,11 +1,27 @@
 // Renderer ⇄ main IPC (docs/ELECTRON_SECURITY.md §7). Main validates the sender,
 // the envelope and the command allowlist, then relays to the runtime, which
 // validates payload semantics authoritatively.
-import { BrowserWindow, dialog, type IpcMainInvokeEvent, ipcMain } from 'electron';
+import { BrowserWindow, dialog, type IpcMainInvokeEvent, ipcMain, nativeTheme } from 'electron';
 import { parseRendererRequest, type RequestOutcome } from '@copilops/protocol';
-import { IPC, type RuntimeStateInfo, type ShellMessage } from '../shared/bridge';
+import { IPC, type RuntimeStateInfo, type ShellMessage, THEMES, type ThemeName } from '../shared/bridge';
 import type { Logger, RuntimeSupervisor } from './runtime-supervisor';
 import { isTrustedFrame } from './security';
+
+/** Header height shared with the renderer (`--header-height`). */
+export const HEADER_HEIGHT = 44;
+
+export const WINDOW_COLORS: Record<ThemeName, { background: string; symbols: string }> = {
+  dark: { background: '#0f141b', symbols: '#c5cdd8' },
+  light: { background: '#ffffff', symbols: '#334155' },
+};
+
+export function applyWindowTheme(window: BrowserWindow | null, theme: ThemeName): void {
+  nativeTheme.themeSource = theme;
+  if (!window || window.isDestroyed()) return;
+  const colors = WINDOW_COLORS[theme];
+  window.setBackgroundColor(colors.background);
+  window.setTitleBarOverlay({ color: colors.background, symbolColor: colors.symbols, height: HEADER_HEIGHT });
+}
 
 /** Upper bound for one renderer request (main-side; the runtime enforces its own limit). */
 export const MAX_RENDERER_REQUEST_BYTES = 1024 * 1024;
@@ -50,6 +66,11 @@ export function registerIpc(supervisor: RuntimeSupervisor, origins: Set<string>,
   ipcMain.handle(IPC.getRuntimeState, (event): RuntimeStateInfo | null => {
     if (!trusted(event)) return null;
     return supervisor.state;
+  });
+
+  ipcMain.handle(IPC.setTheme, (event, theme: unknown) => {
+    if (!trusted(event) || !THEMES.includes(theme as ThemeName)) return;
+    applyWindowTheme(BrowserWindow.fromWebContents(event.sender), theme as ThemeName);
   });
 
   const broadcast = (message: ShellMessage) => {

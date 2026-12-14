@@ -1,40 +1,102 @@
 // One project's workspace (a tab panel). Panels of open projects stay mounted and
 // are only hidden, so drafts and scroll positions survive tab switches.
-import type { Project } from '@copilops/protocol';
-import { type FormEvent, useEffect, useId, useState } from 'react';
-import { useStore } from '../state/store';
-import { WarningIcon } from './icons';
+import type { CopilotStatus, Project } from '@copilops/protocol';
+import { useState } from 'react';
+import { useAppState, useStore } from '../state/store';
+import { Composer } from './Composer';
+import { GitHubIcon } from './icons';
 import { tabId } from './ProjectTabs';
+import { Transcript } from './Transcript';
 import styles from './ProjectWorkspace.module.css';
+
+function SignInPanel({ copilot, signingIn }: { copilot: CopilotStatus; signingIn: boolean }) {
+  const store = useStore();
+  return (
+    <div className={styles.center}>
+      <section className={styles.card} aria-labelledby="copilot-sign-in-title" data-testid="copilot-sign-in">
+        <span className={styles.cardIcon}>
+          <GitHubIcon />
+        </span>
+        <h1 id="copilot-sign-in-title" className={styles.cardTitle}>
+          {copilot.cli_available ? 'Connect GitHub Copilot' : 'GitHub Copilot CLI needed'}
+        </h1>
+        <p className={styles.cardText}>{copilot.message}</p>
+        {copilot.cli_available ? (
+          <button
+            type="button"
+            className="btn btn-primary btn-lg"
+            aria-disabled={signingIn ? 'true' : undefined}
+            onClick={() => {
+              if (!signingIn) void store.signIn();
+            }}
+          >
+            {signingIn ? 'Waiting for browser sign-in…' : 'Sign in with GitHub'}
+          </button>
+        ) : null}
+        <button type="button" className="btn btn-ghost" onClick={() => void store.refreshCopilot(true)}>
+          Check again
+        </button>
+        <p className={styles.cardHint}>
+          The Copilot CLI opens your browser and stores its token in Windows Credential Manager. CopilOps keeps a
+          sign-in separate from your terminal, so your personal Copilot settings and MCP servers do not apply here.
+        </p>
+      </section>
+    </div>
+  );
+}
 
 export interface ProjectWorkspaceProps {
   project: Project;
   selected: boolean;
-  onClose: () => void;
 }
 
-export function ProjectWorkspace({ project, selected, onClose }: ProjectWorkspaceProps) {
+export function ProjectWorkspace({ project, selected }: ProjectWorkspaceProps) {
   const store = useStore();
+  const state = useAppState();
   const [draft, setDraft] = useState('');
-  const [available, setAvailable] = useState<boolean | null>(null);
-  const draftId = useId();
-  const noteId = useId();
+  const [chosenModel, setChosenModel] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!selected) return;
-    let cancelled = false;
-    void store.getProject(project.id).then((outcome) => {
-      if (!cancelled && outcome.ok) setAvailable(outcome.result.repository_available);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [store, project.id, selected]);
+  const conversationId = state.activeConversationByProject[project.id] ?? null;
+  const conversation = conversationId
+    ? (state.conversationsByProject[project.id] ?? []).find((c) => c.id === conversationId)
+    : undefined;
+  const view = conversationId ? state.conversations[conversationId] : undefined;
+  const copilot = state.copilot;
+  const ready = Boolean(copilot?.cli_available && copilot.signed_in);
+  const busy = Boolean(view?.streaming);
+  const model = chosenModel ?? conversation?.model ?? copilot?.default_model ?? 'auto';
+  const hasContent = Boolean(view && (view.messages.length > 0 || view.streaming));
 
-  const onSubmit = (event: FormEvent) => {
-    // Sending is not available until the Copilot integration exists (Phase 2).
-    event.preventDefault();
+  const send = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    setError(null);
+    setDraft('');
+    const outcome = await store.sendMessage(project.id, text, model);
+    if (!outcome.ok) {
+      setDraft(text);
+      setError(outcome.error.message);
+    }
   };
+
+  const composer = (
+    <Composer
+      value={draft}
+      onChange={setDraft}
+      onSend={() => void send()}
+      onStop={() => {
+        if (conversationId) void store.cancelTurn(conversationId);
+      }}
+      busy={busy}
+      disabled={!ready || state.runtime.state !== 'connected'}
+      models={copilot?.models ?? []}
+      model={model}
+      onModelChange={setChosenModel}
+      placeholder={`Ask Copilot about ${project.name}…`}
+      autoFocus={selected && !hasContent}
+    />
+  );
 
   return (
     <section
@@ -44,56 +106,37 @@ export function ProjectWorkspace({ project, selected, onClose }: ProjectWorkspac
       className={styles.panel}
       data-testid={`workspace-${project.id}`}
     >
-      <div className={styles.inner}>
-        <header className={styles.header}>
-          <div className={styles.titles}>
-            <h2 className={styles.name}>{project.name}</h2>
-            <p className={styles.path}>{project.repository_path}</p>
+      {copilot && !ready ? (
+        <SignInPanel copilot={copilot} signingIn={state.signingIn} />
+      ) : hasContent && view ? (
+        <>
+          <Transcript messages={view.messages} streaming={view.streaming} />
+          <div className={styles.dock}>
+            {error ? (
+              <p role="alert" className={styles.error}>
+                {error}
+              </p>
+            ) : null}
+            {composer}
           </div>
-          <button type="button" className="btn" onClick={onClose}>
-            Close tab
-          </button>
-        </header>
-
-        {available === false ? (
-          <p className={styles.warning} role="status">
-            <WarningIcon /> This project's folder can no longer be found. Check that the drive is connected.
+        </>
+      ) : (
+        <div className={styles.hero}>
+          <h1 className={styles.greeting}>
+            What are we working on in <span className={styles.projectName}>{project.name}</span>?
+          </h1>
+          <p className={styles.subtitle}>
+            Ask about the code, plan a change or explore an idea. Copilot can read your question; it cannot run tools
+            or change files yet.
           </p>
-        ) : null}
-
-        <div className={styles.conversation}>
-          <div className={styles.empty}>
-            <h3>No conversations yet</h3>
-            <p>
-              Conversations with Copilot agents arrive with the Copilot integration (Phase 2). Anything you type below
-              is kept as a draft for this project while the app is open.
+          {error ? (
+            <p role="alert" className={styles.error}>
+              {error}
             </p>
-          </div>
+          ) : null}
+          {composer}
         </div>
-
-        <form className={styles.composer} onSubmit={onSubmit}>
-          <label htmlFor={draftId} className="visually-hidden">
-            Message draft for {project.name}
-          </label>
-          <textarea
-            id={draftId}
-            className={styles.input}
-            rows={3}
-            value={draft}
-            placeholder="Describe a task for this project…"
-            onChange={(event) => setDraft(event.target.value)}
-            data-testid="composer-draft"
-          />
-          <div className={styles.composerFooter}>
-            <span id={noteId} className={styles.note}>
-              Sending becomes available with the Copilot integration.
-            </span>
-            <button type="submit" className="btn btn-primary" aria-disabled="true" aria-describedby={noteId}>
-              Send
-            </button>
-          </div>
-        </form>
-      </div>
+      )}
     </section>
   );
 }

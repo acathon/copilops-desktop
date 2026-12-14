@@ -3,6 +3,7 @@ import type { Project } from '@copilops/protocol';
 
 export interface Layout {
   sidebarWidth: number;
+  sidebarCollapsed: boolean;
   contextWidth: number;
   contextCollapsed: boolean;
 }
@@ -13,13 +14,15 @@ export interface Bounds {
   initial: number;
 }
 
-export const SIDEBAR_BOUNDS: Bounds = { min: 200, max: 420, initial: 264 };
-export const CONTEXT_BOUNDS: Bounds = { min: 260, max: 520, initial: 320 };
+export const SIDEBAR_BOUNDS: Bounds = { min: 220, max: 400, initial: 272 };
+export const CONTEXT_BOUNDS: Bounds = { min: 260, max: 480, initial: 320 };
 
+/** The context panel starts closed: the conversation gets the space. */
 export const DEFAULT_LAYOUT: Layout = {
   sidebarWidth: SIDEBAR_BOUNDS.initial,
+  sidebarCollapsed: false,
   contextWidth: CONTEXT_BOUNDS.initial,
-  contextCollapsed: false,
+  contextCollapsed: true,
 };
 
 export function clampToBounds(value: unknown, bounds: Bounds): number {
@@ -32,8 +35,9 @@ export function normalizeLayout(value: unknown): Layout {
   const v = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
   return {
     sidebarWidth: clampToBounds(v.sidebarWidth, SIDEBAR_BOUNDS),
+    sidebarCollapsed: v.sidebarCollapsed === true,
     contextWidth: clampToBounds(v.contextWidth, CONTEXT_BOUNDS),
-    contextCollapsed: v.contextCollapsed === true,
+    contextCollapsed: v.contextCollapsed !== false,
   };
 }
 

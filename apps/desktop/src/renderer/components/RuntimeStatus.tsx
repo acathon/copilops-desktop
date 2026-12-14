@@ -3,23 +3,6 @@
 import type { RuntimeStateInfo } from '../../shared/bridge';
 import styles from './RuntimeStatus.module.css';
 
-const LABELS: Record<RuntimeStateInfo['state'], string> = {
-  starting: 'Starting runtime…',
-  connected: 'Runtime connected',
-  reconnecting: 'Reconnecting…',
-  stopped: 'Runtime stopped',
-  failed: 'Runtime unavailable',
-};
-
-export function RuntimeStatusPill({ runtime }: { runtime: RuntimeStateInfo }) {
-  return (
-    <span className={styles.pill} data-state={runtime.state} data-testid="runtime-status">
-      <span className={styles.dot} aria-hidden="true" />
-      {LABELS[runtime.state]}
-    </span>
-  );
-}
-
 export function RuntimeBanner({ runtime }: { runtime: RuntimeStateInfo }) {
   if (runtime.state === 'failed') {
     return (

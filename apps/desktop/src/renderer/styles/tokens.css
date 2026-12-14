@@ -1,65 +1,84 @@
 /* CopilOps Desktop design tokens (docs/UI_UX_SPEC.md §8).
-   Every token is a light-dark() pair; the theme is chosen by `color-scheme` on :root.
-   Dark is the default. Components use semantic tokens only. */
+   Business palette: a confident blue accent on clean white (light) or deep
+   slate (dark). Every colour is a light-dark() pair; the theme is selected by
+   `color-scheme` on :root (data-theme="dark" | "light"). Dark is the default. */
 :root {
   color-scheme: dark;
 
-  /* Typography: Google Fonts (OFL-1.1), self-hosted through Fontsource and bundled
-     into the app, so no font is fetched from the network at runtime. */
+  /* Google Fonts, self-hosted (Fontsource, OFL-1.1); never fetched at runtime. */
   --font-ui: "Inter Variable", "Segoe UI", system-ui, sans-serif;
-  --font-display: "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", "Cascadia Code", Consolas, ui-monospace, monospace;
   --text-xs: 0.75rem;
   --text-sm: 0.8125rem;
   --text-md: 0.875rem;
-  --text-lg: 1rem;
-  --text-xl: 1.25rem;
+  --text-body: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.375rem;
+  --text-display: 1.875rem;
   --leading: 1.5;
+  --leading-reading: 1.7;
 
   /* Surfaces */
-  --surface-app: light-dark(#f6f6f4, #141518);
-  --surface-sidebar: light-dark(#eeeeeb, #101114);
-  --surface-panel: light-dark(#fbfbfa, #18191d);
-  --surface-elevated: light-dark(#ffffff, #202127);
-  --surface-hover: light-dark(#e6e6e2, #24262c);
-  --surface-active: light-dark(#dcdcd7, #2b2d34);
-  --surface-input: light-dark(#ffffff, #121316);
+  --surface-app: light-dark(#ffffff, #0f141b);
+  --surface-sidebar: light-dark(#f6f7f9, #0b1016);
+  --surface-panel: light-dark(#fafbfc, #111821);
+  --surface-elevated: light-dark(#ffffff, #161e29);
+  --surface-hover: light-dark(#eef1f5, #18212d);
+  --surface-active: light-dark(#e5eaf1, #1f2a38);
+  --surface-subtle: light-dark(#f1f4f8, #1a2330);
+  --surface-input: light-dark(#ffffff, #161e29);
+  --surface-code: light-dark(#f6f8fb, #0b1016);
 
   /* Text */
-  --text-primary: light-dark(#1b1c1f, #e9eaed);
-  --text-secondary: light-dark(#44464d, #b5b8bf);
-  --text-muted: light-dark(#62656d, #8f929a);
+  --text-primary: light-dark(#0f172a, #e6ebf2);
+  --text-secondary: light-dark(#475569, #a9b4c2);
+  --text-muted: light-dark(#64748b, #7f8b9b);
 
   /* Lines */
-  --border-subtle: light-dark(#e1e1dc, #26272d);
-  --border-strong: light-dark(#c6c6c0, #3b3d45);
+  --border-subtle: light-dark(#e6e9ee, #1e2733);
+  --border-strong: light-dark(#d3d9e2, #2b3646);
 
-  /* Brand and status (status is never conveyed by colour alone) */
-  --accent: light-dark(oklch(48% 0.1 178), oklch(80% 0.11 178));
-  --accent-strong: light-dark(oklch(42% 0.1 178), oklch(86% 0.1 178));
-  --accent-contrast: light-dark(#ffffff, #0a1d1b);
-  --accent-soft: light-dark(oklch(48% 0.1 178 / 0.12), oklch(80% 0.11 178 / 0.14));
-  --status-success: light-dark(#1d7443, #72d39d);
-  --status-warning: light-dark(#875700, #f0c163);
-  --status-danger: light-dark(#b3261e, #ff8f85);
-  --focus-ring: light-dark(oklch(45% 0.12 178), oklch(86% 0.13 178));
+  /* Brand: business blue. Status is never conveyed by colour alone. */
+  --accent: light-dark(#2563eb, #3b82f6);
+  --accent-strong: light-dark(#1d4ed8, #60a5fa);
+  --accent-contrast: #ffffff;
+  --accent-soft: light-dark(rgb(37 99 235 / 0.09), rgb(59 130 246 / 0.16));
+  --accent-text: light-dark(#1d4ed8, #7cb0ff);
+  --status-success: light-dark(#15803d, #4ade80);
+  --status-warning: light-dark(#b45309, #fbbf24);
+  --status-danger: light-dark(#b91c1c, #f87171);
+  --focus-ring: light-dark(#2563eb, #7cb0ff);
 
-  /* Shape and spacing */
+  /* Shape, depth and spacing */
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
+  --radius-xl: 20px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
-  --shadow-elevated: 0 12px 32px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.45));
+  --space-7: 48px;
+  --shadow-sm: 0 1px 2px light-dark(rgb(15 23 42 / 0.06), rgb(0 0 0 / 0.4));
+  --shadow-composer: 0 8px 28px light-dark(rgb(15 23 42 / 0.08), rgb(0 0 0 / 0.45)),
+    0 1px 2px light-dark(rgb(15 23 42 / 0.06), rgb(0 0 0 / 0.3));
+  --shadow-elevated: 0 16px 40px light-dark(rgb(15 23 42 / 0.14), rgb(0 0 0 / 0.55));
 
   /* Layout */
-  --titlebar-height: 40px;
+  --header-height: 44px;
+  --reading-width: 760px;
   --control-min-size: 28px;
 
   accent-color: var(--accent);
   scrollbar-color: var(--border-strong) transparent;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }

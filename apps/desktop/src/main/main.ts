@@ -3,7 +3,7 @@ import path from 'node:path';
 import { app, BrowserWindow, Menu, nativeTheme, session } from 'electron';
 import { handleAppProtocol, registerAppSchemePrivileges } from './app-protocol';
 import { contentSecurityPolicy } from './csp';
-import { registerIpc } from './ipc';
+import { HEADER_HEIGHT, registerIpc, WINDOW_COLORS } from './ipc';
 import { createFileLogger } from './logger';
 import {
   APP_ENTRY_URL,
@@ -16,8 +16,16 @@ import {
 import { RuntimeSupervisor } from './runtime-supervisor';
 import { hardenSession, installNavigationGuards, secureWebPreferences, trustedOrigins } from './security';
 
-const WINDOW_BACKGROUND = '#141518';
-const TITLE_BAR_HEIGHT = 40;
+/** Development/test-only runtime switches; packaged builds never forward them. */
+function devRuntimeEnv(): Record<string, string> | undefined {
+  if (app.isPackaged) return undefined;
+  const env: Record<string, string> = {};
+  for (const key of ['COPILOPS_PROVIDER', 'COPILOPS_COPILOT_CLI']) {
+    const value = process.env[key];
+    if (value) env[key] = value;
+  }
+  return Object.keys(env).length > 0 ? env : undefined;
+}
 
 applyUserDataOverride();
 registerAppSchemePrivileges();
@@ -41,6 +49,7 @@ async function bootstrap(): Promise<void> {
     dataDir: app.getPath('userData'),
     clientVersion: app.getVersion(),
     logger,
+    ...(devRuntimeEnv() ? { extraEnv: devRuntimeEnv() as Record<string, string> } : {}),
   });
 
   installNavigationGuards(origins, logger);
@@ -75,9 +84,13 @@ async function bootstrap(): Promise<void> {
     minHeight: 600,
     show: false,
     title: 'CopilOps Desktop',
-    backgroundColor: WINDOW_BACKGROUND,
+    backgroundColor: WINDOW_COLORS.dark.background,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: WINDOW_BACKGROUND, symbolColor: '#c8cad0', height: TITLE_BAR_HEIGHT },
+    titleBarOverlay: {
+      color: WINDOW_COLORS.dark.background,
+      symbolColor: WINDOW_COLORS.dark.symbols,
+      height: HEADER_HEIGHT,
+    },
     webPreferences: secureWebPreferences(preloadPath()),
   });
   mainWindow.once('ready-to-show', () => mainWindow?.show());

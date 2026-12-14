@@ -13,8 +13,12 @@ export const IPC = {
   request: 'copilops:request',
   selectDirectory: 'copilops:select-directory',
   getRuntimeState: 'copilops:get-runtime-state',
+  setTheme: 'copilops:set-theme',
   event: 'copilops:event',
 } as const;
+
+export type ThemeName = 'dark' | 'light';
+export const THEMES: readonly ThemeName[] = ['dark', 'light'];
 
 export type RuntimeState = 'starting' | 'connected' | 'reconnecting' | 'stopped' | 'failed';
 
@@ -43,6 +47,8 @@ export interface CopilopsBridge {
   /** Opens the native folder picker; resolves to the chosen absolute path or null. */
   selectDirectory(): Promise<string | null>;
   getRuntimeState(): Promise<RuntimeStateInfo>;
+  /** Matches native window chrome (caption buttons, background) to the UI theme. */
+  setTheme(theme: ThemeName): Promise<void>;
   /** Subscribes to shell messages; returns an unsubscribe function. */
   onMessage(listener: (message: ShellMessage) => void): () => void;
 }

@@ -36,6 +36,54 @@ function fakeBridge(initial: { projects: Project[]; settings?: Record<string, un
           return { ok: true, result: { ok: true } };
         case 'events.resync':
           return { ok: true, result: { events: [], latest_seq: 7, has_more: false } };
+        case 'copilot.get_status':
+          return {
+            ok: true,
+            result: {
+              cli_available: true,
+              cli_version: '1.0.0',
+              signed_in: true,
+              login: 'octo',
+              models: [{ id: 'auto', name: 'Auto' }],
+              default_model: 'auto',
+              message: null,
+            },
+          };
+        case 'conversation.list':
+          return { ok: true, result: { conversations: [] } };
+        case 'conversation.create':
+          return {
+            ok: true,
+            result: {
+              conversation: {
+                id: 'conv-1',
+                project_id: payload.project_id,
+                title: 'New conversation',
+                session_type: 'code',
+                model: null,
+                created_at: '2026-12-14T10:00:00.000Z',
+                updated_at: '2026-12-14T10:00:00.000Z',
+              },
+            },
+          };
+        case 'conversation.send_message':
+          return {
+            ok: true,
+            result: {
+              turn_id: 'turn-1',
+              user_message: {
+                id: 'msg-1',
+                conversation_id: payload.conversation_id,
+                sequence: 1,
+                role: 'user',
+                content: payload.content,
+                status: 'complete',
+                error: null,
+                model: payload.model,
+                created_at: '2026-12-14T10:00:01.000Z',
+              },
+            },
+          };
         case 'app.get_status':
           return {
             ok: true,
@@ -53,6 +101,7 @@ function fakeBridge(initial: { projects: Project[]; settings?: Record<string, un
       }
     },
     selectDirectory: async () => null,
+    setTheme: async () => {},
     getRuntimeState: async () => ({ state: 'connected' as const }),
     onMessage(l: (message: ShellMessage) => void) {
       listener = l;
@@ -74,12 +123,15 @@ function fakeBridge(initial: { projects: Project[]; settings?: Record<string, un
 
 describe('layout helpers', () => {
   test('normalizeLayout clamps and defaults', () => {
-    expect(normalizeLayout({ sidebarWidth: 10, contextWidth: 9999, contextCollapsed: true })).toEqual({
+    expect(normalizeLayout({ sidebarWidth: 10, contextWidth: 9999, contextCollapsed: false })).toEqual({
       sidebarWidth: SIDEBAR_BOUNDS.min,
+      sidebarCollapsed: false,
       contextWidth: CONTEXT_BOUNDS.max,
-      contextCollapsed: true,
+      contextCollapsed: false,
     });
-    expect(normalizeLayout('garbage').sidebarWidth).toBe(SIDEBAR_BOUNDS.initial);
+    const fallback = normalizeLayout('garbage');
+    expect(fallback.sidebarWidth).toBe(SIDEBAR_BOUNDS.initial);
+    expect(fallback.contextCollapsed).toBe(true);
   });
 
   test('restoreTabs drops unknown and duplicate ids', () => {
@@ -140,6 +192,52 @@ describe('store', () => {
     const writes = fake.calls.filter((c) => c.command === 'settings.set');
     expect(writes).toHaveLength(1);
     expect(fake.settings.get(LAYOUT_KEY)).toMatchObject({ sidebarWidth: 390, contextWidth: CONTEXT_BOUNDS.min });
+  });
+
+  test('sending creates the conversation, streams deltas and settles on the stored reply', async () => {
+    const fake = fakeBridge({ projects: [project('p', 'Proj')] });
+    const store = createStore(fake.bridge);
+    await store.start();
+    expect(store.getState().copilot?.signed_in).toBe(true);
+    store.openProject('p');
+
+    const sent = await store.sendMessage('p', 'Hello', 'auto');
+    expect(sent.ok).toBe(true);
+    expect(store.getState().activeConversationByProject.p).toBe('conv-1');
+    expect(store.getState().conversationsByProject.p?.map((c) => c.id)).toEqual(['conv-1']);
+    expect(store.getState().conversations['conv-1']?.messages.map((m) => m.content)).toEqual(['Hello']);
+
+    const envelope = (event_type: string, payload: unknown, seq: number | null = null) => ({
+      protocol_version: 1,
+      event_id: `${event_type}-${seq}`,
+      seq,
+      event_type,
+      occurred_at: '2026-12-14T10:00:02.000Z',
+      project_id: 'p',
+      payload,
+    });
+    fake.emit({ kind: 'runtime-event', event: envelope('conversation.message_delta', { conversation_id: 'conv-1', turn_id: 'turn-1', delta: 'Hi ' }) });
+    fake.emit({ kind: 'runtime-event', event: envelope('conversation.message_delta', { conversation_id: 'conv-1', turn_id: 'turn-1', delta: 'there' }) });
+    expect(store.getState().conversations['conv-1']?.streaming?.content).toBe('Hi there');
+
+    const reply = {
+      id: 'msg-2',
+      conversation_id: 'conv-1',
+      sequence: 2,
+      role: 'assistant',
+      content: 'Hi there',
+      status: 'complete',
+      error: null,
+      model: 'auto',
+      created_at: '2026-12-14T10:00:03.000Z',
+    };
+    const conversation = { ...store.getState().conversationsByProject.p?.[0], title: 'Hello', updated_at: '2026-12-14T10:00:03.000Z' };
+    fake.emit({ kind: 'runtime-event', event: envelope('conversation.message_added', { conversation, message: reply }, 12) });
+    const view = store.getState().conversations['conv-1'];
+    expect(view?.streaming).toBeNull();
+    expect(view?.messages.map((m) => m.id)).toEqual(['msg-1', 'msg-2']);
+    expect(store.getState().conversationsByProject.p?.[0]?.title).toBe('Hello');
+    expect(store.getState().lastSeq).toBe(12);
   });
 
   test('project.created events add the project once and reconnects reload the list', async () => {

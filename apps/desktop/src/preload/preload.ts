@@ -15,6 +15,9 @@ const bridge: CopilopsBridge = {
   getRuntimeState() {
     return ipcRenderer.invoke(IPC.getRuntimeState);
   },
+  setTheme(theme) {
+    return ipcRenderer.invoke(IPC.setTheme, theme);
+  },
   onMessage(listener) {
     const handler = (_event: IpcRendererEvent, message: ShellMessage) => listener(message);
     ipcRenderer.on(IPC.event, handler);

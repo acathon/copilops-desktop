@@ -1,51 +1,118 @@
-/* Flex column: the optional status banner may be absent without shifting the body's row. */
 .app {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr) var(--context-width);
   block-size: 100%;
-}
-
-.body {
-  flex: 1;
-  display: grid;
-  grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr) 6px var(--context-width);
-  min-block-size: 0;
-}
-
-.body[data-context-collapsed="true"] {
-  grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr);
-}
-
-.main {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-inline-size: 0;
-  min-block-size: 0;
   background: var(--surface-app);
 }
 
-.panels {
+.app[data-context-collapsed="true"] {
+  grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr);
+}
+
+.app[data-sidebar-collapsed="true"] {
+  grid-template-columns: minmax(0, 1fr) var(--context-width);
+}
+
+.app[data-sidebar-collapsed="true"][data-context-collapsed="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The splitter overlaps the sidebar edge instead of adding a visible gutter. */
+.app > [role="separator"] {
+  margin-inline-start: -3px;
+  z-index: 1;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+  block-size: var(--header-height);
+  /* Leave room for the native caption buttons (Window Controls Overlay). */
+  padding-inline: var(--space-3)
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)) + var(--space-2));
+  app-region: drag;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+/* With the context panel open the header no longer reaches the caption buttons. */
+.app[data-context-collapsed="false"] .header {
+  padding-inline-end: var(--space-3);
+}
+
+.headerStart {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.headerStart button,
+.headerEnd button {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.headerTitle {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.headerEnd {
+  display: flex;
+  align-items: center;
+  margin-inline-start: auto;
+}
+
+.iconButton {
   display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.iconButton:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.workspace {
+  display: grid;
+  flex: 1;
   min-block-size: 0;
 }
 
 .welcome {
-  grid-row: 1 / -1;
   display: grid;
   align-content: center;
   justify-items: center;
   gap: var(--space-3);
-  padding: var(--space-6);
+  padding: var(--space-6) var(--space-6) 12vh;
   text-align: center;
 }
 
-.welcome h2 {
-  font-family: var(--font-display);
-  font-size: var(--text-xl);
+.welcome h1 {
+  margin-block-start: var(--space-2);
+  font-size: var(--text-display);
   font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
 .welcome p {
-  max-inline-size: 480px;
+  max-inline-size: 460px;
+  margin-block-end: var(--space-3);
   color: var(--text-secondary);
 }
