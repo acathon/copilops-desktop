@@ -49,7 +49,21 @@ CopilOps Desktop is a Windows-first, local-first AI desktop workspace. It provid
 Do not assume the technology stack can be built on the current machine until the toolchain and Windows SDK requirements have been checked.
 
 ## Status
-Phase 0 (assessment and architecture reset to Electron) complete and approved. Phase 1 (desktop foundation) in progress on `milestone/phase-1-desktop-foundation`.
+- Phase 0 (assessment, architecture reset to Electron): complete.
+- Phase 1 (desktop foundation): complete, released as `v0.1.0` (`docs/PHASE1_REPORT.md`, screenshots in `docs/screenshots/`).
+- Phase 2 (Copilot integration): next.
+
+## Development
+| Command | What it does |
+|---|---|
+| `pnpm install` | Installs dependencies and the Electron binary |
+| `pnpm dev` | Builds the runtime, starts the Vite dev server and Electron |
+| `pnpm verify` | Protocol drift check, rustfmt, Rust tests, TypeScript checks, unit tests |
+| `pnpm e2e` | Builds everything and runs the Playwright end-to-end suite |
+| `pnpm screenshots` | Captures the current milestone's UI screenshots into `docs/screenshots/<milestone>/` |
+| `pnpm protocol:gen` | Regenerates TypeScript protocol types from the Rust crate |
+| `node scripts/cargo.mjs build --release -p copilops-runtime` then `pnpm --filter copilops-desktop package` | Packages the app (fuses flipped) into `apps/desktop/out/` |
+| `node scripts/smoke-packaged.mjs` | Smoke-tests the packaged app: start time, idle memory, no orphaned runtime |
 
 ## Build prerequisites
 - Rust toolchain `stable-x86_64-pc-windows-gnu` (pinned in `rust-toolchain.toml`) and MinGW-w64 GCC (UCRT) on `PATH` — see ADR-017.

@@ -119,10 +119,10 @@ Rust crates start as one runtime crate with modules; split further only when bui
 13. The runtime sets task/execution state according to policy and results.
 
 ## 8. Runtime supervision
-- Main spawns the runtime by absolute path from the signed install directory (never via `PATH`), with a private stdio pipe and a kill-on-close Job Object.
+- Main spawns the runtime by absolute path from the install directory (never via `PATH`), with a private stdio pipe and a sanitized environment. The runtime exits when its stdin closes, so it cannot outlive the main process, even after a hard kill (verified in Phase 1). The runtime places its own child processes in kill-on-close Job Objects.
 - Handshake: `app.handshake` exchanges protocol versions and a per-launch session nonce before any other command.
 - If the runtime exits unexpectedly, main reports `runtime.disconnected` to the UI, restarts it with bounded exponential backoff, and the UI resynchronizes from the last event sequence number.
-- On app quit, main sends `app.shutdown`, waits a bounded time, then terminates the Job.
+- On app quit, main sends `app.shutdown`, waits a bounded time, then terminates the process.
 
 ## 9. Reliability
 - Persist execution state transitions.

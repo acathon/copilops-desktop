@@ -10,6 +10,7 @@ import {
 } from 'electron';
 import { APP_ORIGIN } from './paths';
 import type { Logger } from './runtime-supervisor';
+import { describeUrl, originOf } from './url-origin';
 
 export function secureWebPreferences(preload: string): WebPreferences {
   return {
@@ -35,30 +36,7 @@ export function trustedOrigins(devUrl: string | undefined): Set<string> {
   return origins;
 }
 
-/**
- * Origin of a URL. Node's WHATWG URL reports "null" as the origin of non-special
- * schemes such as `app:`, so derive scheme://host for those ourselves (this matches
- * what Chromium reports for a scheme registered as standard).
- */
-export function originOf(url: string): string | undefined {
-  try {
-    const parsed = new URL(url);
-    if (parsed.origin !== 'null') return parsed.origin;
-    return parsed.host ? `${parsed.protocol}//${parsed.host}` : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
-/** Scheme and host only: enough to diagnose a block without logging full URLs. */
-function describeUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    return `${parsed.protocol}//${parsed.host}`;
-  } catch {
-    return 'invalid URL';
-  }
-}
 
 /** IPC senders must be the top-level frame of a trusted origin. */
 export function isTrustedFrame(frame: WebFrameMain | null | undefined, origins: Set<string>): boolean {

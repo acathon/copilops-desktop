@@ -80,7 +80,7 @@ Record significant decisions here. Each decision should include date, status, co
 
 ## ADR-015 — Frontend stack details
 - Status: Proposed
-- Decision: React 19, TypeScript 7, Vite 8, CSS custom-property design tokens with CSS Modules, Radix UI primitives for accessible behaviour (unstyled), Vitest for unit tests, Playwright (Electron mode) for end-to-end tests. Packaging with Electron Forge (official tooling) unless the Phase 1 spike finds a blocker, then electron-builder. Both are proven by the reference apps: Claude Desktop ships with Squirrel.Windows, Vibe Desktop with electron-builder + NSIS + electron-updater.
+- Decision: React 19, TypeScript 7, Vite 8, CSS custom-property design tokens with CSS Modules, native HTML elements first (`<dialog>`) and Radix UI primitives when menus/popovers arrive, self-hosted Google Fonts (Inter, JetBrains Mono), Vitest for unit tests, Playwright (Electron mode) for end-to-end tests. Phase 1 validated this stack (see `PHASE1_REPORT.md`). Packaging with Electron Forge (official tooling) unless the Phase 1 spike finds a blocker, then electron-builder. Both are proven by the reference apps: Claude Desktop ships with Squirrel.Windows, Vibe Desktop with electron-builder + NSIS + electron-updater.
 
 ## ADR-016 — Git workflow
 - Status: Accepted (product-owner decision, 2026-12-14)
