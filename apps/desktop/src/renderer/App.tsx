@@ -1,6 +1,7 @@
 // Workspace shell: sidebar | main (integrated header + project workspaces) | context panel.
 import { type CSSProperties, useEffect, useMemo, useState } from 'react';
 import { ContextPanel } from './components/ContextPanel';
+import { Welcome } from './components/Welcome';
 import { LogoMark, PanelRightIcon, SidebarIcon } from './components/icons';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { ProjectTabs } from './components/ProjectTabs';
@@ -80,8 +81,10 @@ export function App() {
             conversations={activeProject ? (state.conversationsByProject[activeProject.id] ?? []) : []}
             activeConversationId={activeConversationId}
             copilot={state.copilot}
+            signingIn={state.signingIn}
             runtime={state.runtime}
             theme={state.theme}
+            onSignIn={() => void store.signIn()}
             onOpenProject={store.openProject}
             onAddProject={() => setDialogOpen(true)}
             onNewConversation={() => {
@@ -151,18 +154,14 @@ export function App() {
               <ProjectWorkspace key={project.id} project={project} selected={project.id === state.activeProjectId} />
             ))
           ) : (
-            <div className={styles.welcome}>
-              <LogoMark size={44} />
-              <h1>Welcome to CopilOps Desktop</h1>
-              <p>
-                {state.projects.length > 0
-                  ? 'Choose a project in the sidebar, or add another folder to work on with Copilot.'
-                  : 'Add a project folder to start working on it with GitHub Copilot.'}
-              </p>
-              <button type="button" className="btn btn-primary btn-lg" onClick={() => setDialogOpen(true)}>
-                Add project
-              </button>
-            </div>
+            <Welcome
+              hasProjects={state.projects.length > 0}
+              copilot={state.copilot}
+              signingIn={state.signingIn}
+              connected={state.runtime.state === 'connected'}
+              onSignIn={() => void store.signIn()}
+              onAddProject={() => setDialogOpen(true)}
+            />
           )}
         </main>
       </div>

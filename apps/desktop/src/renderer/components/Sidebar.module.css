@@ -152,16 +152,34 @@
   font-size: var(--text-sm);
 }
 
+/* A plain information row (no card, border or shadow): it must not read as a button. */
 .footer {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: var(--space-2);
-  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-sm);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4);
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.signIn {
+  flex: none;
+  min-block-size: 28px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.signIn:hover:not([aria-disabled="true"]) {
+  background: var(--accent-strong);
+}
+
+.signIn[aria-disabled="true"] {
+  background: var(--surface-active);
+  color: var(--text-muted);
 }
 
 .account {
@@ -179,10 +197,15 @@
   inline-size: 32px;
   block-size: 32px;
   border-radius: 50%;
-  background: var(--accent-soft);
-  color: var(--accent-text);
+  background: var(--accent);
+  color: var(--accent-contrast);
   font-size: var(--text-xs);
   font-weight: 650;
+}
+
+.avatar[data-signed-in="false"] {
+  background: var(--surface-active);
+  color: var(--text-secondary);
 }
 
 .accountText {

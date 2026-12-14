@@ -2,7 +2,17 @@
 // and an account footer (Copilot sign-in state, runtime health, theme).
 import type { Conversation, CopilotStatus, Project } from '@copilops/protocol';
 import type { RuntimeStateInfo, ThemeName } from '../../shared/bridge';
-import { ChatIcon, FolderIcon, FolderPlusIcon, LogoMark, MoonIcon, NewChatIcon, SidebarIcon, SunIcon } from './icons';
+import {
+  ChatIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  GitHubIcon,
+  LogoMark,
+  MoonIcon,
+  NewChatIcon,
+  SidebarIcon,
+  SunIcon,
+} from './icons';
 import styles from './Sidebar.module.css';
 
 export interface SidebarProps {
@@ -12,8 +22,10 @@ export interface SidebarProps {
   conversations: Conversation[];
   activeConversationId: string | null;
   copilot: CopilotStatus | null;
+  signingIn: boolean;
   runtime: RuntimeStateInfo;
   theme: ThemeName;
+  onSignIn: () => void;
   onOpenProject: (id: string) => void;
   onAddProject: () => void;
   onNewConversation: () => void;
@@ -29,14 +41,15 @@ function accountLine(copilot: CopilotStatus | null, runtime: RuntimeStateInfo): 
   if (!copilot) return { text: 'Checking Copilot…', state: 'pending' };
   if (!copilot.cli_available) return { text: 'Copilot CLI not found', state: 'warning' };
   if (!copilot.signed_in) return { text: 'Not signed in', state: 'warning' };
-  return { text: 'Copilot connected', state: 'ok' };
+  return { text: 'GitHub Copilot', state: 'ok' };
 }
 
 export function Sidebar(props: SidebarProps) {
   const { projects, projectsLoaded, activeProjectId, conversations, activeConversationId, copilot, runtime, theme } = props;
   const account = accountLine(copilot, runtime);
-  const login = copilot?.signed_in ? copilot.login : null;
-  const initials = (login ?? '?').slice(0, 2).toUpperCase();
+  const login = copilot?.signed_in ? (copilot.login ?? null) : null;
+  const initials = login ? login.replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || '?' : '';
+  const canSignIn = runtime.state === 'connected' && Boolean(copilot?.cli_available) && !copilot?.signed_in;
 
   return (
     <nav id="sidebar" aria-label="Primary" className={styles.sidebar}>
@@ -126,19 +139,34 @@ export function Sidebar(props: SidebarProps) {
         ) : null}
       </div>
 
+      {/* Account status: plain information, not a control. */}
       <div className={styles.footer}>
         <div className={styles.account} data-testid="account" data-runtime-state={runtime.state}>
-          <span className={styles.avatar} aria-hidden="true">
-            {initials}
+          <span className={styles.avatar} data-signed-in={login ? 'true' : 'false'} aria-hidden="true">
+            {login ? initials : <GitHubIcon />}
           </span>
           <span className={styles.accountText}>
-            <span className={styles.accountName}>{login ?? 'CopilOps'}</span>
+            <span className={styles.accountName} data-testid="account-name">
+              {login ?? 'GitHub Copilot'}
+            </span>
             <span className={styles.accountStatus} data-state={account.state} data-testid="runtime-status">
               <span className={styles.dot} aria-hidden="true" />
               {account.text}
             </span>
           </span>
         </div>
+        {canSignIn ? (
+          <button
+            type="button"
+            className={styles.signIn}
+            aria-disabled={props.signingIn ? 'true' : undefined}
+            onClick={() => {
+              if (!props.signingIn) props.onSignIn();
+            }}
+          >
+            {props.signingIn ? 'Waiting…' : 'Sign in'}
+          </button>
+        ) : null}
         <button
           type="button"
           className={styles.iconButton}

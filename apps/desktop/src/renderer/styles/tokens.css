@@ -21,7 +21,8 @@
   /* Surfaces */
   --surface-app: light-dark(#ffffff, #0f141b);
   --surface-sidebar: light-dark(#f6f7f9, #0b1016);
-  --surface-panel: light-dark(#fafbfc, #111821);
+  /* Same as the app surface: the native caption buttons are painted in this colour. */
+  --surface-panel: light-dark(#ffffff, #0f141b);
   --surface-elevated: light-dark(#ffffff, #161e29);
   --surface-hover: light-dark(#eef1f5, #18212d);
   --surface-active: light-dark(#e5eaf1, #1f2a38);
