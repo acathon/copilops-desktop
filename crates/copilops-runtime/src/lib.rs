@@ -3,14 +3,20 @@
 //! does not depend on Electron.
 
 pub mod api;
+pub mod conversations;
 pub mod error;
 pub mod persistence;
+pub mod provider;
 pub mod time;
 pub mod validation;
 
 use error::{AppError, AppResult};
 use persistence::Database;
-use std::path::Path;
+use provider::ChatProvider;
+use provider::copilot::{CopilotProvider, default_cli_path};
+use provider::fake::FakeProvider;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Database file name inside the data directory.
 pub const DATABASE_FILE: &str = "copilops.db";
@@ -21,7 +27,20 @@ pub async fn run_stdio(data_dir: &Path) -> AppResult<()> {
     std::fs::create_dir_all(data_dir)
         .map_err(|e| AppError::internal("create data directory", e))?;
     let db = Database::open(&data_dir.join(DATABASE_FILE))?;
-    tracing::info!(data_dir = %data_dir.display(), "runtime ready");
+    let provider = select_provider(data_dir);
+    tracing::info!(data_dir = %data_dir.display(), provider = provider.name(), "runtime ready");
     let stdin = tokio::io::BufReader::new(tokio::io::stdin());
-    api::serve(db, stdin, tokio::io::stdout()).await
+    api::serve(db, provider, stdin, tokio::io::stdout()).await
+}
+
+/// The real Copilot provider, or the deterministic fake when `COPILOPS_PROVIDER=fake`
+/// (honoured in debug builds only, so a release build always talks to Copilot).
+fn select_provider(data_dir: &Path) -> Arc<dyn ChatProvider> {
+    if cfg!(debug_assertions) && std::env::var("COPILOPS_PROVIDER").as_deref() == Ok("fake") {
+        return Arc::new(FakeProvider::new());
+    }
+    let cli = std::env::var_os("COPILOPS_COPILOT_CLI")
+        .map(PathBuf::from)
+        .or_else(default_cli_path);
+    Arc::new(CopilotProvider::new(cli, data_dir.join("copilot-home")))
 }

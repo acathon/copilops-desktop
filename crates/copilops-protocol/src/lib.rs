@@ -30,6 +30,13 @@ pub mod commands {
     pub const PROJECT_GET: &str = "project.get";
     pub const SETTINGS_GET: &str = "settings.get";
     pub const SETTINGS_SET: &str = "settings.set";
+    pub const COPILOT_GET_STATUS: &str = "copilot.get_status";
+    pub const COPILOT_SIGN_IN: &str = "copilot.sign_in";
+    pub const CONVERSATION_CREATE: &str = "conversation.create";
+    pub const CONVERSATION_LIST: &str = "conversation.list";
+    pub const CONVERSATION_GET: &str = "conversation.get";
+    pub const CONVERSATION_SEND_MESSAGE: &str = "conversation.send_message";
+    pub const CONVERSATION_CANCEL: &str = "conversation.cancel";
 
     /// Every command the runtime accepts.
     pub const ALL: &[&str] = &[
@@ -42,6 +49,13 @@ pub mod commands {
         PROJECT_GET,
         SETTINGS_GET,
         SETTINGS_SET,
+        COPILOT_GET_STATUS,
+        COPILOT_SIGN_IN,
+        CONVERSATION_CREATE,
+        CONVERSATION_LIST,
+        CONVERSATION_GET,
+        CONVERSATION_SEND_MESSAGE,
+        CONVERSATION_CANCEL,
     ];
 
     /// Commands the renderer may send. Lifecycle commands are reserved for the
@@ -54,6 +68,13 @@ pub mod commands {
         PROJECT_GET,
         SETTINGS_GET,
         SETTINGS_SET,
+        COPILOT_GET_STATUS,
+        COPILOT_SIGN_IN,
+        CONVERSATION_CREATE,
+        CONVERSATION_LIST,
+        CONVERSATION_GET,
+        CONVERSATION_SEND_MESSAGE,
+        CONVERSATION_CANCEL,
     ];
 }
 
@@ -62,8 +83,30 @@ pub mod events {
     pub const RUNTIME_STATUS_CHANGED: &str = "runtime.status_changed";
     pub const PROJECT_CREATED: &str = "project.created";
     pub const SETTING_CHANGED: &str = "setting.changed";
+    /// Persisted: a conversation was created.
+    pub const CONVERSATION_CREATED: &str = "conversation.created";
+    /// Persisted: a user or assistant message was stored (also carries title/model updates).
+    pub const CONVERSATION_MESSAGE_ADDED: &str = "conversation.message_added";
+    /// Ephemeral: an assistant turn started.
+    pub const CONVERSATION_TURN_STARTED: &str = "conversation.turn_started";
+    /// Ephemeral: streamed assistant text.
+    pub const CONVERSATION_MESSAGE_DELTA: &str = "conversation.message_delta";
+    /// Ephemeral: the assistant turn ended (completed, cancelled or failed).
+    pub const CONVERSATION_TURN_FINISHED: &str = "conversation.turn_finished";
+    /// Ephemeral: Copilot availability or sign-in state changed.
+    pub const COPILOT_STATUS_CHANGED: &str = "copilot.status_changed";
 
-    pub const ALL: &[&str] = &[RUNTIME_STATUS_CHANGED, PROJECT_CREATED, SETTING_CHANGED];
+    pub const ALL: &[&str] = &[
+        RUNTIME_STATUS_CHANGED,
+        PROJECT_CREATED,
+        SETTING_CHANGED,
+        CONVERSATION_CREATED,
+        CONVERSATION_MESSAGE_ADDED,
+        CONVERSATION_TURN_STARTED,
+        CONVERSATION_MESSAGE_DELTA,
+        CONVERSATION_TURN_FINISHED,
+        COPILOT_STATUS_CHANGED,
+    ];
 }
 
 // ---------------------------------------------------------------------------
@@ -335,6 +378,171 @@ pub struct EventsResyncResult {
     pub has_more: bool,
 }
 
+// ---------------------------------------------------------------------------
+// Copilot provider
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelInfo {
+    pub id: String,
+    pub name: String,
+}
+
+/// Availability of the Copilot provider as seen by the runtime.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CopilotStatus {
+    /// The Copilot CLI was found and its signature verified.
+    pub cli_available: bool,
+    pub cli_version: Option<String>,
+    pub signed_in: bool,
+    /// GitHub login of the signed-in account (shown to the user only).
+    pub login: Option<String>,
+    pub models: Vec<ModelInfo>,
+    pub default_model: String,
+    /// Human-readable explanation when unavailable or signed out.
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopilotGetStatusRequest {
+    /// Bypass the cached status (re-reads sign-in state and models).
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Conversations
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Conversation {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub title: String,
+    pub session_type: String,
+    pub model: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageStatus {
+    Complete,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Message {
+    pub id: String,
+    pub conversation_id: String,
+    pub sequence: u64,
+    pub role: MessageRole,
+    pub content: String,
+    pub status: MessageStatus,
+    pub error: Option<String>,
+    pub model: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationCreateRequest {
+    pub project_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationResult {
+    pub conversation: Conversation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationListRequest {
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationListResult {
+    pub conversations: Vec<Conversation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationGetRequest {
+    pub conversation_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ConversationGetResult {
+    pub conversation: Conversation,
+    pub messages: Vec<Message>,
+    /// Present while an assistant turn is streaming: the text received so far.
+    pub streaming: Option<StreamingTurn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StreamingTurn {
+    pub turn_id: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendMessageRequest {
+    pub conversation_id: String,
+    pub content: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SendMessageResult {
+    pub user_message: Message,
+    pub turn_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationCancelRequest {
+    pub conversation_id: String,
+}
+
+/// `conversation.message_delta` payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageDeltaPayload {
+    pub conversation_id: String,
+    pub turn_id: String,
+    pub delta: String,
+}
+
+/// `conversation.turn_finished` payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TurnFinishedPayload {
+    pub conversation_id: String,
+    pub turn_id: String,
+    pub status: MessageStatus,
+    pub error: Option<String>,
+}
+
+/// `conversation.message_added` payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageAddedPayload {
+    pub conversation: Conversation,
+    pub message: Message,
+}
+
 /// Bundle of every protocol type, used only to export one JSON Schema document
 /// from which TypeScript types are generated.
 #[derive(JsonSchema)]
@@ -359,6 +567,22 @@ pub struct ProtocolTypes {
     settings_set_request: SettingsSetRequest,
     events_resync_request: EventsResyncRequest,
     events_resync_result: EventsResyncResult,
+    copilot_status: CopilotStatus,
+    copilot_get_status_request: CopilotGetStatusRequest,
+    conversation: Conversation,
+    message: Message,
+    conversation_create_request: ConversationCreateRequest,
+    conversation_result: ConversationResult,
+    conversation_list_request: ConversationListRequest,
+    conversation_list_result: ConversationListResult,
+    conversation_get_request: ConversationGetRequest,
+    conversation_get_result: ConversationGetResult,
+    send_message_request: SendMessageRequest,
+    send_message_result: SendMessageResult,
+    conversation_cancel_request: ConversationCancelRequest,
+    message_delta_payload: MessageDeltaPayload,
+    turn_finished_payload: TurnFinishedPayload,
+    message_added_payload: MessageAddedPayload,
 }
 
 /// Machine-readable description of the protocol for code generation.

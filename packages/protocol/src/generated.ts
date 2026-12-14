@@ -14,6 +14,13 @@ export const COMMANDS = [
   'project.get',
   'settings.get',
   'settings.set',
+  'copilot.get_status',
+  'copilot.sign_in',
+  'conversation.create',
+  'conversation.list',
+  'conversation.get',
+  'conversation.send_message',
+  'conversation.cancel',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -26,6 +33,13 @@ export const RENDERER_COMMANDS = [
   'project.get',
   'settings.get',
   'settings.set',
+  'copilot.get_status',
+  'copilot.sign_in',
+  'conversation.create',
+  'conversation.list',
+  'conversation.get',
+  'conversation.send_message',
+  'conversation.cancel',
 ] as const;
 export type RendererCommand = (typeof RENDERER_COMMANDS)[number];
 
@@ -33,9 +47,25 @@ export const EVENT_TYPES = [
   'runtime.status_changed',
   'project.created',
   'setting.changed',
+  'conversation.created',
+  'conversation.message_added',
+  'conversation.turn_started',
+  'conversation.message_delta',
+  'conversation.turn_finished',
+  'copilot.status_changed',
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "MessageRole".
+ */
+export type MessageRole = 'user' | 'assistant';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "MessageStatus".
+ */
+export type MessageStatus = 'complete' | 'cancelled' | 'failed';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ProjectStatus".
@@ -48,11 +78,24 @@ export type ProjectStatus = 'active' | 'archived';
  */
 export interface ProtocolTypes {
   ack: Ack;
+  conversation: Conversation;
+  conversation_cancel_request: ConversationCancelRequest;
+  conversation_create_request: ConversationCreateRequest;
+  conversation_get_request: ConversationGetRequest;
+  conversation_get_result: ConversationGetResult;
+  conversation_list_request: ConversationListRequest;
+  conversation_list_result: ConversationListResult;
+  conversation_result: ConversationResult;
+  copilot_get_status_request: CopilotGetStatusRequest;
+  copilot_status: CopilotStatus;
   event_envelope: EventEnvelope;
   events_resync_request: EventsResyncRequest;
   events_resync_result: EventsResyncResult;
   handshake_request: HandshakeRequest;
   handshake_result: HandshakeResult;
+  message: Message;
+  message_added_payload: MessageAddedPayload;
+  message_delta_payload: MessageDeltaPayload;
   project: Project;
   project_create_request: ProjectCreateRequest;
   project_create_result: ProjectCreateResult;
@@ -62,10 +105,13 @@ export interface ProtocolTypes {
   rpc_failure: RpcFailure;
   rpc_request: RpcRequest;
   rpc_success: RpcSuccess;
+  send_message_request: SendMessageRequest;
+  send_message_result: SendMessageResult;
   settings_get_request: SettingsGetRequest;
   settings_get_result: SettingsGetResult;
   settings_set_request: SettingsSetRequest;
   status_result: StatusResult;
+  turn_finished_payload: TurnFinishedPayload;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -73,6 +119,139 @@ export interface ProtocolTypes {
  */
 export interface Ack {
   ok: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Conversation".
+ */
+export interface Conversation {
+  created_at: string;
+  id: string;
+  model?: string | null;
+  project_id?: string | null;
+  session_type: string;
+  title: string;
+  updated_at: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationCancelRequest".
+ */
+export interface ConversationCancelRequest {
+  conversation_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationCreateRequest".
+ */
+export interface ConversationCreateRequest {
+  project_id: string;
+  title?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationGetRequest".
+ */
+export interface ConversationGetRequest {
+  conversation_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationGetResult".
+ */
+export interface ConversationGetResult {
+  conversation: Conversation;
+  messages: Message[];
+  /**
+   * Present while an assistant turn is streaming: the text received so far.
+   */
+  streaming?: StreamingTurn | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Message".
+ */
+export interface Message {
+  content: string;
+  conversation_id: string;
+  created_at: string;
+  error?: string | null;
+  id: string;
+  model?: string | null;
+  role: MessageRole;
+  sequence: number;
+  status: MessageStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "StreamingTurn".
+ */
+export interface StreamingTurn {
+  content: string;
+  turn_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationListRequest".
+ */
+export interface ConversationListRequest {
+  project_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationListResult".
+ */
+export interface ConversationListResult {
+  conversations: Conversation[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ConversationResult".
+ */
+export interface ConversationResult {
+  conversation: Conversation;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CopilotGetStatusRequest".
+ */
+export interface CopilotGetStatusRequest {
+  /**
+   * Bypass the cached status (re-reads sign-in state and models).
+   */
+  refresh?: boolean;
+}
+/**
+ * Availability of the Copilot provider as seen by the runtime.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CopilotStatus".
+ */
+export interface CopilotStatus {
+  /**
+   * The Copilot CLI was found and its signature verified.
+   */
+  cli_available: boolean;
+  cli_version?: string | null;
+  default_model: string;
+  /**
+   * GitHub login of the signed-in account (shown to the user only).
+   */
+  login?: string | null;
+  /**
+   * Human-readable explanation when unavailable or signed out.
+   */
+  message?: string | null;
+  models: ModelInfo[];
+  signed_in: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ModelInfo".
+ */
+export interface ModelInfo {
+  id: string;
+  name: string;
 }
 /**
  * Event notification `params` (runtime → client).
@@ -133,6 +312,27 @@ export interface HandshakeResult {
   nonce: string;
   protocol_version: number;
   runtime_version: string;
+}
+/**
+ * `conversation.message_added` payload.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "MessageAddedPayload".
+ */
+export interface MessageAddedPayload {
+  conversation: Conversation;
+  message: Message;
+}
+/**
+ * `conversation.message_delta` payload.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "MessageDeltaPayload".
+ */
+export interface MessageDeltaPayload {
+  conversation_id: string;
+  delta: string;
+  turn_id: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -272,6 +472,23 @@ export interface RpcSuccess {
   result: unknown;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SendMessageRequest".
+ */
+export interface SendMessageRequest {
+  content: string;
+  conversation_id: string;
+  model?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SendMessageResult".
+ */
+export interface SendMessageResult {
+  turn_id: string;
+  user_message: Message;
+}
+/**
  * `scope` is `"global"` or a project id.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -308,4 +525,16 @@ export interface StatusResult {
   runtime_version: string;
   schema_version: number;
   uptime_ms: number;
+}
+/**
+ * `conversation.turn_finished` payload.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TurnFinishedPayload".
+ */
+export interface TurnFinishedPayload {
+  conversation_id: string;
+  error?: string | null;
+  status: MessageStatus;
+  turn_id: string;
 }

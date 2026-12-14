@@ -6,8 +6,10 @@
 
 pub mod transport;
 
+use crate::conversations::ConversationService;
 use crate::error::{AppError, AppResult};
 use crate::persistence::{self, Database, events, projects, settings};
+use crate::provider::ChatProvider;
 use crate::time::{new_id, now_rfc3339};
 use crate::validation;
 use copilops_protocol::{
@@ -18,10 +20,15 @@ use copilops_protocol::{
     SUPPORTED_PROTOCOL_VERSIONS, SettingsGetRequest, SettingsGetResult, SettingsSetRequest,
     StatusResult, commands, events as event_types,
 };
+use copilops_protocol::{
+    ConversationCancelRequest, ConversationGetRequest, ConversationListRequest, ConversationResult,
+    CopilotGetStatusRequest,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
@@ -54,28 +61,70 @@ struct Session {
     shutting_down: bool,
 }
 
+/// Sends event notifications to the client from background work (streaming turns).
+#[derive(Clone)]
+pub struct EventSink(mpsc::Sender<String>);
+
+impl EventSink {
+    pub async fn emit(&self, event: &EventEnvelope) {
+        let _ = self.0.send(event_line(event)).await;
+    }
+}
+
 pub struct Server {
     db: Database,
     started: Instant,
     session: Mutex<Session>,
     idempotency: Mutex<HashMap<String, Value>>,
+    provider: Arc<dyn ChatProvider>,
+    conversations: ConversationService,
+    sink: EventSink,
+}
+
+/// Lifecycle commands and everything before the handshake run inline, in order;
+/// other requests run concurrently so a slow provider call does not block the rest.
+fn runs_inline(server: &Server, bytes: &[u8]) -> bool {
+    let handshake_done = server
+        .session
+        .lock()
+        .map(|s| s.handshake_done)
+        .unwrap_or(false);
+    if !handshake_done {
+        return true;
+    }
+    let method = serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("method").and_then(Value::as_str).map(str::to_string));
+    matches!(
+        method.as_deref(),
+        None | Some(commands::APP_HANDSHAKE) | Some(commands::APP_SHUTDOWN)
+    )
 }
 
 /// Serves requests read from `reader`, writing responses and events to `writer`,
 /// until EOF or `app.shutdown`.
-pub async fn serve<R, W>(db: Database, mut reader: R, writer: W) -> AppResult<()>
+pub async fn serve<R, W>(
+    db: Database,
+    provider: Arc<dyn ChatProvider>,
+    mut reader: R,
+    writer: W,
+) -> AppResult<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let server = Server {
+    let (tx, rx) = mpsc::channel::<String>(1024);
+    let writer_task = tokio::spawn(write_lines(writer, rx));
+    let sink = EventSink(tx.clone());
+    let server = Arc::new(Server {
+        conversations: ConversationService::new(db.clone(), Arc::clone(&provider), sink.clone()),
         db,
         started: Instant::now(),
         session: Mutex::new(Session::default()),
         idempotency: Mutex::new(HashMap::new()),
-    };
-    let (tx, rx) = mpsc::channel::<String>(1024);
-    let writer_task = tokio::spawn(write_lines(writer, rx));
+        provider,
+        sink,
+    });
 
     loop {
         let frame = read_frame(&mut reader, MAX_MESSAGE_BYTES)
@@ -94,7 +143,18 @@ where
                 ),
             )],
             Frame::Line(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => continue,
-            Frame::Line(bytes) => server.handle(&bytes).await,
+            Frame::Line(bytes) if runs_inline(&server, &bytes) => server.handle(&bytes).await,
+            Frame::Line(bytes) => {
+                let (server, tx) = (Arc::clone(&server), tx.clone());
+                tokio::spawn(async move {
+                    for line in server.handle(&bytes).await {
+                        if tx.send(line).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                continue;
+            }
         };
         for line in lines {
             if tx.send(line).await.is_err() {
@@ -106,11 +166,16 @@ where
             break;
         }
     }
+    server.provider.shutdown().await;
     drop(tx);
-    writer_task
-        .await
-        .map_err(|e| AppError::internal("writer task", e))?
-        .map_err(|e| AppError::internal("write stdout", e))
+    drop(server);
+    // Background turns may still hold the sink; do not wait for them forever.
+    match tokio::time::timeout(std::time::Duration::from_secs(2), writer_task).await {
+        Ok(joined) => joined
+            .map_err(|e| AppError::internal("writer task", e))?
+            .map_err(|e| AppError::internal("write stdout", e)),
+        Err(_) => Ok(()),
+    }
 }
 
 async fn write_lines<W>(mut writer: W, mut rx: mpsc::Receiver<String>) -> std::io::Result<()>
@@ -175,7 +240,13 @@ fn expect_empty(payload: &Value) -> AppResult<()> {
 }
 
 fn is_mutating(method: &str) -> bool {
-    matches!(method, commands::PROJECT_CREATE | commands::SETTINGS_SET)
+    matches!(
+        method,
+        commands::PROJECT_CREATE
+            | commands::SETTINGS_SET
+            | commands::CONVERSATION_CREATE
+            | commands::CONVERSATION_SEND_MESSAGE
+    )
 }
 
 impl Server {
@@ -302,6 +373,40 @@ impl Server {
             commands::PROJECT_GET => self.project_get(parse(payload)?).await,
             commands::SETTINGS_GET => self.settings_get(parse(payload)?).await,
             commands::SETTINGS_SET => self.settings_set(parse(payload)?).await,
+            commands::COPILOT_GET_STATUS => {
+                let request: CopilotGetStatusRequest = parse(payload)?;
+                Outcome::of(self.provider.status(request.refresh).await)
+            }
+            commands::COPILOT_SIGN_IN => {
+                expect_empty(&payload)?;
+                self.start_sign_in();
+                Outcome::of(Ack { ok: true })
+            }
+            commands::CONVERSATION_CREATE => {
+                let (conversation, event) = self.conversations.create(parse(payload)?).await?;
+                let mut outcome = Outcome::of(ConversationResult { conversation })?;
+                outcome.events.push(event);
+                Ok(outcome)
+            }
+            commands::CONVERSATION_LIST => {
+                let request: ConversationListRequest = parse(payload)?;
+                Outcome::of(self.conversations.list(&request.project_id).await?)
+            }
+            commands::CONVERSATION_GET => {
+                let request: ConversationGetRequest = parse(payload)?;
+                Outcome::of(self.conversations.get(&request.conversation_id).await?)
+            }
+            commands::CONVERSATION_SEND_MESSAGE => {
+                let (result, events) = self.conversations.send(parse(payload)?).await?;
+                let mut outcome = Outcome::of(result)?;
+                outcome.events = events;
+                Ok(outcome)
+            }
+            commands::CONVERSATION_CANCEL => {
+                let request: ConversationCancelRequest = parse(payload)?;
+                self.conversations.cancel(&request.conversation_id).await?;
+                Outcome::of(Ack { ok: true })
+            }
             _ => Err(AppError::new(
                 ErrorCode::MethodNotFound,
                 format!("Unknown command '{method}'"),
@@ -319,6 +424,20 @@ impl Server {
             cache.insert(key, outcome.result.clone());
         }
         Ok(outcome)
+    }
+
+    /// Runs the provider's sign-in in the background; the result arrives as `copilot.status_changed`.
+    fn start_sign_in(&self) {
+        let (provider, sink) = (Arc::clone(&self.provider), self.sink.clone());
+        tokio::spawn(async move {
+            let status = provider.sign_in().await;
+            sink.emit(&events::ephemeral(
+                event_types::COPILOT_STATUS_CHANGED,
+                None,
+                serde_json::to_value(status).unwrap_or_default(),
+            ))
+            .await;
+        });
     }
 
     fn handshake(&self, req: HandshakeRequest) -> AppResult<Outcome> {
