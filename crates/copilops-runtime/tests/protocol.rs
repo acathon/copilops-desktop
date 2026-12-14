@@ -15,17 +15,27 @@ struct Runtime {
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
     next_id: u64,
+    timeout: Duration,
     /// Events read while waiting for a response; consumed by `next_event`.
     stashed_events: std::collections::VecDeque<Value>,
 }
 
 impl Runtime {
     fn start(data_dir: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_copilops-runtime"))
+        Self::start_with(data_dir, true)
+    }
+
+    fn start_with(data_dir: &Path, fake_provider: bool) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_copilops-runtime"));
+        if fake_provider {
+            command.env("COPILOPS_PROVIDER", "fake");
+        } else {
+            command.env_remove("COPILOPS_PROVIDER");
+        }
+        let mut child = command
             .arg("--data-dir")
             .arg(data_dir)
             .env("COPILOPS_LOG", "warn")
-            .env("COPILOPS_PROVIDER", "fake")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -51,6 +61,7 @@ impl Runtime {
             stdin,
             lines: rx,
             next_id: 0,
+            timeout: TIMEOUT,
             stashed_events: std::collections::VecDeque::new(),
         }
     }
@@ -73,7 +84,10 @@ impl Runtime {
     }
 
     fn recv(&self) -> Value {
-        let line = self.lines.recv_timeout(TIMEOUT).expect("runtime response");
+        let line = self
+            .lines
+            .recv_timeout(self.timeout)
+            .expect("runtime response");
         serde_json::from_str(&line).expect("runtime writes JSON lines")
     }
 
@@ -587,6 +601,58 @@ fn conversation_turns_are_exclusive_and_cancellable() {
     assert!(
         assistant["content"].as_str().unwrap().starts_with("You"),
         "cancelled turns keep the partial text: {assistant}"
+    );
+}
+
+/// Opt-in live test against GitHub Copilot (spends a small amount of Copilot usage).
+/// Run with COPILOPS_REAL_COPILOT=1 and COPILOPS_COPILOT_HOME pointing at a CopilOps
+/// Copilot home that is already signed in (sign in once from the app).
+#[test]
+fn real_copilot_conversation_round_trip() {
+    if std::env::var("COPILOPS_REAL_COPILOT").as_deref() != Ok("1") {
+        eprintln!("skipped: set COPILOPS_REAL_COPILOT=1 to run against the real Copilot service");
+        return;
+    }
+    let dir = temp_dir("real-copilot");
+    let mut rt = Runtime::start_with(&dir.join("data"), false);
+    rt.timeout = Duration::from_secs(120);
+    let r = rt.request(
+        "app.handshake",
+        json!({"protocol_versions":[1],"client":"live-test","client_version":"0","nonce":"live"}),
+    );
+    assert_eq!(r["result"]["nonce"], "live");
+    let status = rt.request("copilot.get_status", json!({"refresh": true}));
+    assert_eq!(
+        status["result"]["signed_in"], true,
+        "sign in to Copilot from the app first: {status}"
+    );
+    assert!(!status["result"]["models"].as_array().unwrap().is_empty());
+
+    let project_id = create_project(&mut rt, &dir, "live");
+    let conversation_id = create_conversation(&mut rt, &project_id);
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": "Reply with exactly one word: pong", "model": "auto"}),
+    );
+    assert!(sent.get("result").is_some(), "{sent}");
+    let events = rt.events_until("conversation.turn_finished");
+    let finished = &events.last().unwrap()["payload"];
+    assert_eq!(finished["status"], "complete", "{finished}");
+    let got = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    let reply = got["result"]["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(reply.contains("pong"), "unexpected reply: {reply}");
+    eprintln!(
+        "live Copilot reply: {reply:?} ({} streamed deltas)",
+        events
+            .iter()
+            .filter(|e| e["event_type"] == "conversation.message_delta")
+            .count()
     );
 }
 

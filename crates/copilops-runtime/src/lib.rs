@@ -42,5 +42,10 @@ fn select_provider(data_dir: &Path) -> Arc<dyn ChatProvider> {
     let cli = std::env::var_os("COPILOPS_COPILOT_CLI")
         .map(PathBuf::from)
         .or_else(default_cli_path);
-    Arc::new(CopilotProvider::new(cli, data_dir.join("copilot-home")))
+    // Debug builds may share a signed-in CopilOps Copilot home with tests.
+    let home = cfg!(debug_assertions)
+        .then(|| std::env::var_os("COPILOPS_COPILOT_HOME").map(PathBuf::from))
+        .flatten()
+        .unwrap_or_else(|| data_dir.join("copilot-home"));
+    Arc::new(CopilotProvider::new(cli, home))
 }
