@@ -1,0 +1,50 @@
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 24px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.dot {
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.pill[data-state="connected"] .dot {
+  background: var(--status-success);
+}
+
+.pill[data-state="starting"] .dot,
+.pill[data-state="reconnecting"] .dot {
+  background: var(--status-warning);
+}
+
+.pill[data-state="failed"] .dot {
+  background: var(--status-danger);
+}
+
+.bannerSlot:empty {
+  display: none;
+}
+
+.banner {
+  padding: var(--space-2) var(--space-4);
+  border-block-end: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+}
+
+.banner[data-state="reconnecting"] {
+  background: color-mix(in oklab, var(--status-warning) 14%, var(--surface-app));
+}
+
+.banner[data-state="failed"] {
+  background: color-mix(in oklab, var(--status-danger) 16%, var(--surface-app));
+}

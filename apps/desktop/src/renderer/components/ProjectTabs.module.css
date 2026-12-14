@@ -1,0 +1,49 @@
+.tablist {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-block-end: 1px solid var(--border-subtle);
+  background: var(--surface-app);
+  scroll-padding-inline: var(--space-5);
+}
+
+.tab {
+  position: relative;
+  flex: 0 1 auto;
+  min-inline-size: 96px;
+  max-inline-size: 220px;
+  min-block-size: 36px;
+  padding: 0 var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.tab:hover {
+  color: var(--text-primary);
+  background: var(--surface-hover);
+}
+
+/* The selected tab keeps its full label and is marked by shape, not colour alone. */
+.tab[aria-selected="true"] {
+  min-inline-size: max-content;
+  color: var(--text-primary);
+}
+
+.tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 2px solid var(--accent);
+}
+
+.tab:focus-visible {
+  outline-offset: -2px;
+}
+
+.label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -1,0 +1,51 @@
+/* Flex column: the optional status banner may be absent without shifting the body's row. */
+.app {
+  display: flex;
+  flex-direction: column;
+  block-size: 100%;
+}
+
+.body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr) 6px var(--context-width);
+  min-block-size: 0;
+}
+
+.body[data-context-collapsed="true"] {
+  grid-template-columns: var(--sidebar-width) 6px minmax(0, 1fr);
+}
+
+.main {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-inline-size: 0;
+  min-block-size: 0;
+  background: var(--surface-app);
+}
+
+.panels {
+  display: grid;
+  min-block-size: 0;
+}
+
+.welcome {
+  grid-row: 1 / -1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  text-align: center;
+}
+
+.welcome h2 {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: 600;
+}
+
+.welcome p {
+  max-inline-size: 480px;
+  color: var(--text-secondary);
+}

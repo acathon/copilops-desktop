@@ -13,8 +13,11 @@ BundleArtifacts/
 # Frontend
 node_modules/
 dist/
+out/
 .vite/
 coverage/
+test-results/
+playwright-report/
 
 # Local data and logs
 *.db
