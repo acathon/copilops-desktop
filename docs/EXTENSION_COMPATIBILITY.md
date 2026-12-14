@@ -58,3 +58,8 @@ Document tested extension versions and API coverage.
 - What maintenance burden does each approach create?
 
 Deliver a recommendation with a tested proof of concept before promising broad compatibility.
+
+## 7. Phase 0 recommendation (2026-12-14)
+- v1 ships **no VS Code extension host**. Integrations are MCP servers (permissioned per project, launched inside the sandbox), Copilot custom agents/skills through the verified SDK, and a later native CopilOps extension API.
+- Electron makes a Node-based extension host technically easier than WinUI did, but the cost is the API surface (`vscode` namespace), UI contribution points we deliberately do not have, licensing of Microsoft-only extensions, and Marketplace terms that must be checked before any use outside Microsoft products (Open VSX is the likely registry if ever needed). None of that is justified before a concrete required extension is named.
+- Revisit only with a named list of required extensions and a tested proof of concept, per §6.

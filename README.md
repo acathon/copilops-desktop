@@ -14,12 +14,12 @@ CopilOps Desktop is a Windows-first, local-first AI desktop workspace. It provid
 - Agent activity is visible in conversations and in a dedicated dashboard.
 
 ## Locked technology direction
-- Windows-first shell: WinUI 3 + WebView2.
-- Frontend: TypeScript / HTML / CSS.
-- Runtime: Rust sidecar.
-- Persistence: SQLite.
-- Initial agent runtime: official GitHub Copilot CLI/SDK interfaces.
-- Editor: optional, on-demand; evaluate Monaco or another embeddable editor.
+- Windows-first desktop app: Electron (TypeScript main + preload), following the desktop technology direction of Claude Desktop (ADR-011).
+- Frontend: React + TypeScript + HTML/CSS, built with Vite.
+- Runtime: Rust sidecar process, independent of Electron; owns orchestration, security, sandboxing, execution.
+- Persistence: SQLite, owned by the Rust runtime.
+- Initial agent runtime: official GitHub Copilot SDK (Rust crate) driving an out-of-process, sandboxed Copilot runtime.
+- Editor: optional, on-demand; evaluate Monaco or CodeMirror 6.
 
 ## Documentation map
 - `CLAUDE.md` — instructions for Claude Code.
@@ -33,6 +33,9 @@ CopilOps Desktop is a Windows-first, local-first AI desktop workspace. It provid
 - `docs/EXTENSION_COMPATIBILITY.md` — realistic VS Code extension and integration strategy.
 - `docs/DATA_MODEL.md` — initial persistence model.
 - `docs/API_PROTOCOL.md` — UI/runtime IPC contract.
+- `docs/ELECTRON_SECURITY.md` — Electron shell security architecture.
+- `docs/PHASE0_ASSESSMENT.md` — Phase 0 findings, migration record and Phase 1 plan.
+- `docs/schema/0001_initial.sql` — initial SQLite schema draft.
 - `docs/TESTING_STRATEGY.md` — test layers and acceptance scenarios.
 - `docs/ROADMAP.md` — milestones and exit criteria.
 - `docs/DECISIONS.md` — architectural decision records.
@@ -46,4 +49,4 @@ CopilOps Desktop is a Windows-first, local-first AI desktop workspace. It provid
 Do not assume the technology stack can be built on the current machine until the toolchain and Windows SDK requirements have been checked.
 
 ## Status
-Planning / repository assessment. No feature should be described as implemented until it exists and passes its acceptance tests.
+Phase 0 (assessment and architecture reset to Electron) complete on branch `milestone/phase-0-assessment`, awaiting approval of the revised architecture and Phase 1 plan. No feature should be described as implemented until it exists and passes its acceptance tests.

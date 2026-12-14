@@ -5,6 +5,8 @@ CopilOps Desktop is a standalone AI desktop workspace for conversational work an
 
 CopilOps Desktop is not a VS Code fork, not a VS Code Workbench clone, and not simply a chat wrapper around a CLI.
 
+Platform and technology: Windows-first desktop application built with Electron (TypeScript + React UI) and a Rust runtime that owns orchestration, security, sandboxing, execution and SQLite persistence (ADR-011). Interaction quality targets Claude Desktop and Mistral Vibe Desktop while keeping CopilOps Desktop's own identity (see `UI_UX_SPEC.md` §1.1).
+
 ## 2. Target outcomes
 Users can:
 - Chat with AI agents.
@@ -98,7 +100,7 @@ The runtime enforces valid transitions. An agent cannot declare a task Done mere
 - Least-privilege execution.
 - Auditable sensitive operations.
 - Responsive streaming UI.
-- Low idle resource use.
+- Low idle resource use (Electron baseline to be measured in Phase 1 and budgeted; the runtime and agent processes must not poll when idle).
 - Versioned persistence and IPC schemas.
 - Accessible keyboard navigation.
 - Clear error and recovery states.

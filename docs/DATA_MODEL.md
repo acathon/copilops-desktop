@@ -12,6 +12,14 @@
 
 This is a conceptual starting point. Inspect existing schema before creating migrations.
 
+### 1.1 Ownership and storage (revised 2026-12-14, ADR-011)
+- The database is owned **exclusively by the Rust runtime** (`rusqlite` with bundled SQLite). Electron main and the renderer never open it; they read and write data only through the protocol.
+- Location: `%APPDATA%\CopilOps Desktop\copilops.db` (per Windows user). Large artifacts and raw logs live as files under `%LOCALAPPDATA%\CopilOps Desktop\artifacts\<project_id>\` and are referenced from the database.
+- Connection settings: `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout`, `synchronous=NORMAL` (FULL for audit writes).
+- IDs: UUIDv7 stored as `TEXT` (time-ordered, standard, sortable). Timestamps: RFC 3339 UTC `TEXT`.
+- UI state that must survive restarts (panel sizes, open project tabs, drafts) is stored in `setting` rows, scoped globally or per project.
+- Initial migration draft: `docs/schema/0001_initial.sql`. Migrations are embedded in the runtime binary and recorded in `schema_migration`.
+
 ## 2. Core entities
 
 ### Project
@@ -57,7 +65,13 @@ This is a conceptual starting point. Inspect existing schema before creating mig
 `id`, `project_id nullable`, `execution_id nullable`, `event_type`, `actor_type`, `actor_id nullable`, `payload_redacted_json`, `created_at`
 
 ### RuntimeEvent
-`id`, `project_id nullable`, `execution_id nullable`, `event_type`, `schema_version`, `payload_json`, `created_at`
+`seq` (monotonic, used for UI resynchronization), `id`, `project_id nullable`, `conversation_id nullable`, `execution_id nullable`, `event_type`, `schema_version`, `payload_json`, `created_at`
+
+### Setting
+`scope` (`global` or a project ID), `key`, `value_json`, `updated_at`
+
+### SchemaMigration
+`version`, `name`, `checksum`, `applied_at`
 
 ## 3. Isolation requirements
 - Every project-owned record references its project.

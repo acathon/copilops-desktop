@@ -1,108 +1,81 @@
 # Desktop / Runtime IPC Protocol
 
 ## 1. Purpose
-Define a versioned, typed contract between the WinUI/WebView2 frontend and the Rust runtime.
+Define a versioned, typed contract between the Electron UI and the Rust runtime. The same contract is used by integration tests and a headless harness, so the runtime never depends on Electron.
 
-## 2. Transport
-During Phase 0, evaluate secure local IPC options appropriate for Windows. Prefer a transport that supports request/response and streaming events without exposing an unauthenticated network listener.
+## 2. Transport (decided in ADR-012, pending approval)
 
-Document the selected transport, authentication/ownership assumptions, and message framing.
+```text
+Renderer ──(1) Electron IPC──► Main ──(2) child stdio──► copilops-runtime
+```
+
+**(1) Renderer ⇄ main.** `ipcRenderer.invoke('copilops:request', envelope)` for requests; `webContents.send('copilops:event', event)` for events. Exposed only through the preload `window.copilops` API. Main validates sender origin, envelope shape, size and command allowlist (`ELECTRON_SECURITY.md` §7) and relays without interpreting payloads.
+
+**(2) Main ⇄ runtime.** JSON-RPC 2.0 over the runtime's stdin/stdout, newline-delimited JSON (one UTF-8 JSON object per line; JSON escaping guarantees no raw newlines inside a message). Max message size 8 MiB; larger artifacts are passed by reference (artifact ID), never inline. Runtime logs go to stderr and log files, never stdout.
+
+Why: anonymous pipes are private to the parent process, need no port, no named-pipe ACLs and no authentication secret, and they die with the parent. Rejected alternatives: localhost HTTP/WebSocket (an unauthenticated network listener reachable by every local process); named pipes (squatting/ACL complexity for no benefit with a single client); a Node native addon via napi-rs (couples the runtime to Electron's process and ABI, so a runtime crash kills the shell, and the runtime could not run headless).
 
 ## 3. Envelope
-Every request should include:
-- `protocol_version`
-- `request_id`
-- `command`
-- `payload`
 
-Every response should include:
-- `protocol_version`
-- `request_id`
-- `ok`
-- `result` or structured `error`
+The CopilOps envelope is carried as JSON-RPC: `method` = command, `params` = `{ protocol_version, payload }`, `id` = `request_id`.
 
-Every event should include:
-- `protocol_version`
-- `event_id`
-- `event_type`
-- `occurred_at`
-- `project_id` when applicable
-- `conversation_id` when applicable
-- `execution_id` when applicable
-- `payload`
+Request:
+```json
+{"jsonrpc":"2.0","id":"01JF…","method":"project.create","params":{"protocol_version":1,"payload":{"name":"Demo","repository_path":"C:\\src\\demo"}}}
+```
+Success response: `{"jsonrpc":"2.0","id":"01JF…","result":{…}}`
 
-Use typed schemas. The following are conceptual examples, not final serialization commitments.
+Error response: `{"jsonrpc":"2.0","id":"01JF…","error":{"code":-32010,"message":"Project not found","data":{"error_code":"project.not_found","retryable":false,"diagnostic_ref":"d-7f3a","fields":[]}}}`
 
-## 4. Initial commands
-- `app.get_status`
-- `project.list`
-- `project.open`
-- `project.create`
-- `project.close`
-- `conversation.create`
-- `conversation.list`
-- `conversation.get`
-- `conversation.send_message`
-- `conversation.cancel`
-- `task.list`
-- `task.create`
-- `task.transition`
-- `agent.list`
-- `agent.get_execution`
-- `execution.cancel`
-- `approval.list`
-- `approval.decide`
-- `integration.list`
-- `integration.enable`
-- `integration.disable`
+Event (JSON-RPC notification, runtime → client):
+```json
+{"jsonrpc":"2.0","method":"event","params":{"protocol_version":1,"event_id":"01JF…","seq":1042,"event_type":"execution.status_changed","occurred_at":"2026-12-14T10:00:00Z","project_id":"…","conversation_id":null,"execution_id":"…","payload":{…}}}
+```
 
-## 5. Initial events
-- `runtime.status_changed`
-- `conversation.message_delta`
-- `conversation.message_completed`
-- `execution.created`
-- `execution.status_changed`
-- `agent.started`
-- `agent.delegated`
-- `agent.completed`
-- `agent.failed`
-- `tool.authorization_requested`
-- `tool.started`
-- `tool.completed`
-- `approval.requested`
-- `approval.decided`
-- `task.updated`
-- `validation.started`
-- `validation.completed`
+- `request_id` / `event_id`: UUIDv7 strings.
+- `seq`: per-runtime-database monotonic sequence for persisted events; used for resynchronization.
+- Timestamps: RFC 3339 UTC.
+- `protocol_version`: integer, bumped only on breaking changes. Additive fields do not bump it; clients ignore unknown fields.
 
-## 6. Protocol requirements
-- Validate all payloads.
+## 4. Handshake and lifecycle
+1. Main spawns the runtime and sends `app.handshake {protocol_versions:[1], client:"electron-main", client_version, nonce}`.
+2. Runtime replies with the selected version, runtime version, capabilities, and the nonce. Any other command before a successful handshake is rejected.
+3. `app.shutdown` requests graceful shutdown (bounded wait, then the Job Object is closed).
+4. On reconnect, the client calls `events.resync {after_seq}`; the runtime replays persisted events after that sequence, then streams live events. Ephemeral events (e.g. message deltas) are not replayed; the client refetches the affected conversation instead.
+
+## 5. Commands
+Phase 1: `app.handshake`, `app.get_status`, `app.shutdown`, `events.resync`, `project.list`, `project.create`, `project.open`, `project.close`, `settings.get`, `settings.set`.
+
+Later phases: `conversation.create`, `conversation.list`, `conversation.get`, `conversation.send_message`, `conversation.cancel`, `task.list`, `task.create`, `task.transition`, `agent.list`, `agent.get_execution`, `execution.cancel`, `approval.list`, `approval.decide`, `integration.list`, `integration.enable`, `integration.disable`, `request.cancel`.
+
+## 6. Events
+`runtime.status_changed`, `conversation.message_delta` (ephemeral), `conversation.message_completed`, `execution.created`, `execution.status_changed`, `agent.started`, `agent.delegated`, `agent.completed`, `agent.failed`, `tool.authorization_requested`, `tool.started`, `tool.completed`, `approval.requested`, `approval.decided`, `task.updated`, `validation.started`, `validation.completed`.
+
+Main also emits shell-local events to the renderer: `runtime.disconnected`, `runtime.reconnected`.
+
+## 7. Schemas and code generation
+- Source of truth: Rust types in `crates/copilops-protocol` (serde + schemars).
+- Build step exports JSON Schema; TypeScript types and the main-process command allowlist are generated from it into `packages/protocol`.
+- CI fails if generated files are stale.
+
+## 8. Protocol requirements
+- Validate all payloads in the runtime (authoritative); main validates only envelope shape, size and allowlist.
 - Reject unknown protocol versions with a structured error.
-- Use correlation IDs.
-- Support cancellation.
-- Support reconnect and event resynchronization.
-- Avoid duplicate side effects on request retries.
-- Redact secrets.
-- Apply project authorization in the runtime, not the frontend.
-- Do not accept arbitrary executable command strings as privileged IPC commands.
+- Correlate everything by `request_id`; propagate it into runtime logs and audit records.
+- Cancellation: `request.cancel {request_id}` for in-flight requests; `execution.cancel` for executions.
+- Idempotency: mutating commands accept an optional `idempotency_key`; the runtime returns the original result for a repeated key.
+- Redact secrets in all payloads and errors.
+- Apply project authorization in the runtime, never in the UI or main.
+- No command accepts an arbitrary executable command string as a privileged operation.
 
-## 7. Error shape
-Errors should include:
-- Stable error code.
-- Human-readable message.
-- Retryability.
-- Optional safe diagnostic reference.
-- Optional field validation details.
+## 9. Error shape
+`error.data` carries: stable `error_code` (dotted string), `retryable` (bool), optional `diagnostic_ref` (opaque ID resolvable in local logs), optional `fields` (validation details). JSON-RPC `code` uses the reserved range for transport errors and `-32000…-32099` for CopilOps errors. No stack traces or secrets reach the UI.
 
-Do not expose stack traces or secrets to the UI by default.
-
-## 8. Contract tests
-Maintain shared protocol fixtures and test:
-- Valid request/response.
-- Invalid payload.
-- Unsupported version.
-- Duplicate request.
+## 10. Contract tests
+Shared fixtures in `crates/copilops-protocol/fixtures`, run against the runtime binary from Rust tests and from TypeScript tests:
+- Valid request/response; invalid payload; unsupported version; unknown command; oversized message.
+- Command before handshake rejected.
+- Duplicate request with the same idempotency key.
 - Cancelled request.
-- Disconnected client.
-- Event ordering and resynchronization.
+- Client disconnect and `events.resync` ordering.
 - Unauthorized project access.

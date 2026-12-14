@@ -32,6 +32,7 @@
 - Cross-project isolation.
 
 ## 4. Frontend tests
+Tools: Vitest + Testing Library for React components and hooks; Playwright in Electron mode (`_electron.launch`) for end-to-end tests against a built app with a fake provider.
 - Navigation and project switching.
 - Conversation streaming.
 - Reconnect state.
@@ -41,6 +42,12 @@
 - Optional editor open/close.
 - Error and empty states.
 - Keyboard accessibility.
+
+## 4.1 Electron shell security tests
+Run on every build: the checks in `ELECTRON_SECURITY.md` §12 (no Node globals in the renderer, navigation and `window.open` blocked, IPC sender validation, CSP present, `app://` traversal blocked, packaged fuses read back, runtime spawned with a sanitized environment and no listening sockets).
+
+## 4.2 Headless runtime tests
+The runtime binary is exercised over stdio by Rust integration tests and by a TypeScript protocol test harness, without Electron, using the shared fixtures in `API_PROTOCOL.md` §10.
 
 ## 5. End-to-end acceptance workflow
 1. Create two projects with separate repositories.

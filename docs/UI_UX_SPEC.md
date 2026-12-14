@@ -11,6 +11,13 @@ A refined hybrid of Claude Desktop and Mistral Vibe:
 
 The application should feel like a desktop AI workspace, not an analytics dashboard or an IDE clone.
 
+### 1.1 Interaction references and own identity
+Claude Desktop and Mistral Vibe Desktop are the **interaction-quality** references:
+- From Claude Desktop: a calm conversation column with a comfortable reading width, a composer pinned to the bottom with model and mode controls, a collapsible sidebar of conversations and projects, a side panel for artifacts and context, smooth token streaming, collapsible tool-activity cards, and minimal window chrome.
+- From Mistral Vibe Desktop: several coding sessions/agents running in parallel with a clear status list, local versus sandboxed execution made explicit, and a review-the-diff-then-accept flow.
+
+CopilOps Desktop keeps **its own identity**: its own name, logo, accent colour, iconography and copy. We do not copy another product's logos, illustrations, proprietary fonts, icons, sounds or brand colours, and we do not reproduce their screens pixel for pixel. Typography uses openly licensed fonts (proposal: Inter for UI, JetBrains Mono for code, plus an openly licensed serif for long-form reading, chosen in Phase 1).
+
 ## 2. Main layout
 Three resizable regions:
 1. Left navigation sidebar.
@@ -84,7 +91,7 @@ Open on demand. May contain:
 Do not recreate the complete VS Code Workbench. Keep the coding surface consistent with the rest of the product.
 
 ## 8. Visual tokens
-Define semantic tokens rather than scattering raw colors:
+Tokens are CSS custom properties defined once (`packages/ui/tokens.css` or the renderer's `styles/tokens.css`), with dark as the default theme and light as an alternate set. Components consume only semantic tokens. Define semantic tokens rather than scattering raw colors:
 - `--surface-app`
 - `--surface-sidebar`
 - `--surface-panel`
@@ -123,3 +130,19 @@ Before backend-heavy implementation, build a navigable UI prototype with represe
 - Optional coding workspace.
 
 Label mock data clearly. Do not imply that mocked actions are real execution.
+
+## 11. Window chrome (Electron, Windows-first)
+- Frameless window with a custom title bar drawn by the renderer and native caption buttons through Electron's Windows title-bar overlay, so snap layouts and accessibility of the caption buttons are preserved.
+- The draggable region excludes all interactive controls.
+- Windows 11 backdrop material (Mica) is optional and must degrade to the solid `--surface-app` colour; verify Electron support for the pinned version in Phase 1.
+- Tray icon with status (idle / agents running / approval waiting) and a quick "open approvals" action.
+- Native notifications for approvals and finished executions, respecting Focus Assist.
+
+## 12. Frontend implementation
+- React 19 + TypeScript + Vite; strict TypeScript; function components and hooks.
+- Accessible behaviour from Radix UI primitives (dialogs, menus, popovers, tabs, tooltips), styled with our tokens via CSS Modules. No global UI framework theme to fight.
+- State: server state comes only from the runtime protocol (a small typed client with request caching and event-driven invalidation); UI-only state (panel sizes, open tabs, drafts) per project in a lightweight store and persisted through the runtime `settings` commands, never `localStorage` for anything sensitive.
+- Streaming text rendering is incremental and batched per animation frame to keep input latency low.
+- Markdown with raw HTML disabled; code highlighting on the main thread only for short blocks, otherwise in a Web Worker.
+- Keyboard-first: command palette (Ctrl+K), Ctrl+N new conversation, Ctrl+Tab project switching, focus rings from `--focus-ring`, and full screen-reader labels.
+- Storybook-style component catalogue is deferred; a hidden in-app "UI gallery" route renders all components with representative data, clearly marked as sample data.

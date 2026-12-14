@@ -7,7 +7,7 @@
 - Inspect local development environment and Windows toolchain.
 - Identify reusable components and constraints.
 - Verify official Copilot CLI/SDK integration options.
-- Verify WinUI 3, WebView2, Rust, and IPC requirements.
+- Verify Electron, React, Rust, and IPC requirements (shell changed from WinUI 3 + WebView2 to Electron in ADR-011).
 - Research Windows sandbox options.
 - Assess VS Code extension compatibility realistically.
 - Propose architecture and module boundaries.
@@ -28,17 +28,16 @@
 No major architectural assumption remains unexamined. Existing code and constraints are understood.
 
 ## Phase 1 — Desktop foundation
-- WinUI 3 shell.
-- WebView2 host.
-- TypeScript UI foundation.
-- Rust sidecar lifecycle.
-- Secure local IPC.
-- SQLite migrations.
+- Electron shell (main + preload) with the security baseline from `ELECTRON_SECURITY.md`.
+- React + TypeScript + Vite renderer served from `app://`.
+- Rust runtime sidecar lifecycle (spawn, handshake, supervision, shutdown).
+- Secure local IPC (Electron IPC + stdio JSON-RPC) with generated protocol types.
+- SQLite migrations in the runtime.
 - Design tokens and component foundations.
 - Main three-panel shell.
 - Project tabs and navigation.
 
-Exit: application launches, UI communicates with Rust, persistence works, and tests pass.
+Exit: application launches, UI communicates with Rust, persistence works, and tests pass. Detailed acceptance criteria: `PHASE0_ASSESSMENT.md` §8.
 
 ## Phase 2 — Copilot integration
 - Provider adapter.
@@ -113,6 +112,9 @@ Exit: integrations are permissioned, observable, and documented.
 - Release checklist.
 
 Exit: repeatable release build and acceptance suite pass.
+
+## Release protocol
+Each phase is developed on `milestone/phase-N-<slug>` and pushed as it progresses. When its exit criteria pass, it is merged into `main` and tagged `v0.N.0` with release notes (ADR-016).
 
 ## Working protocol for Claude Code
 For each phase:
