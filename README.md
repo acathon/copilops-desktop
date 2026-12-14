@@ -49,4 +49,9 @@ CopilOps Desktop is a Windows-first, local-first AI desktop workspace. It provid
 Do not assume the technology stack can be built on the current machine until the toolchain and Windows SDK requirements have been checked.
 
 ## Status
-Phase 0 (assessment and architecture reset to Electron) complete on branch `milestone/phase-0-assessment`, awaiting approval of the revised architecture and Phase 1 plan. No feature should be described as implemented until it exists and passes its acceptance tests.
+Phase 0 (assessment and architecture reset to Electron) complete and approved. Phase 1 (desktop foundation) in progress on `milestone/phase-1-desktop-foundation`.
+
+## Build prerequisites
+- Rust toolchain `stable-x86_64-pc-windows-gnu` (pinned in `rust-toolchain.toml`) and MinGW-w64 GCC (UCRT) on `PATH` — see ADR-017.
+- Node.js ≥ 22 and pnpm.
+- Run cargo through `node scripts/cargo.mjs …` (or `pnpm rust:test`), which builds into `%LOCALAPPDATA%\copilops-dev\target` instead of the checkout. Set `CARGO_TARGET_DIR` to override. No feature should be described as implemented until it exists and passes its acceptance tests.

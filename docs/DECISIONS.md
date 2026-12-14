@@ -55,7 +55,7 @@ Record significant decisions here. Each decision should include date, status, co
 
 ## ADR-011 — Electron + TypeScript + React desktop shell
 - Status: Accepted (product-owner decision, 2026-12-14)
-- Context: The product should follow the desktop technology direction of Claude Desktop, which a local install inspection confirmed is an Electron app (Chromium runtime, `app.asar`, Squirrel updater). The WinUI 3 route also needed the .NET SDK, Windows App SDK and C#/XAML skills for a shell whose UI is a web app anyway.
+- Context: The product should follow the desktop technology direction of Claude Desktop and Mistral Vibe Desktop. Local install inspection confirmed both are Electron apps: Claude Desktop (Chromium runtime, `app.asar`, Squirrel updater) and Vibe Desktop 1.9.0 (electron-builder/NSIS, electron-updater, with its agent runtime as a separate sidecar executable). The WinUI 3 route also needed the .NET SDK, Windows App SDK and C#/XAML skills for a shell whose UI is a web app anyway.
 - Options: WinUI 3 + WebView2 (ADR-002); Tauri (Rust + system WebView2); Electron.
 - Decision: Electron (TypeScript main + preload), React 19 + TypeScript + Vite renderer, HTML/CSS styling. Rust runtime stays a separate sidecar process, independent of Electron. SQLite stays in Rust.
 - Consequences: Bundled Chromium gives consistent rendering and mature desktop APIs (tray, notifications, title-bar overlay, auto-update) at the cost of a larger install (~100+ MB) and higher idle memory, to be measured in Phase 1. A strict Electron security baseline is mandatory (`ELECTRON_SECURITY.md`). The shell remains Windows-first; macOS/Linux become feasible later but are out of scope until a sandbox provider exists there.
@@ -80,11 +80,17 @@ Record significant decisions here. Each decision should include date, status, co
 
 ## ADR-015 — Frontend stack details
 - Status: Proposed
-- Decision: React 19, TypeScript 7, Vite 8, CSS custom-property design tokens with CSS Modules, Radix UI primitives for accessible behaviour (unstyled), Vitest for unit tests, Playwright (Electron mode) for end-to-end tests. Packaging with Electron Forge (official tooling) unless the Phase 1 spike finds a blocker, then electron-builder.
+- Decision: React 19, TypeScript 7, Vite 8, CSS custom-property design tokens with CSS Modules, Radix UI primitives for accessible behaviour (unstyled), Vitest for unit tests, Playwright (Electron mode) for end-to-end tests. Packaging with Electron Forge (official tooling) unless the Phase 1 spike finds a blocker, then electron-builder. Both are proven by the reference apps: Claude Desktop ships with Squirrel.Windows, Vibe Desktop with electron-builder + NSIS + electron-updater.
 
 ## ADR-016 — Git workflow
 - Status: Accepted (product-owner decision, 2026-12-14)
 - Decision: One branch per milestone (`milestone/phase-N-<slug>`), pushed to `origin` as work progresses. When a milestone's acceptance criteria pass, it is merged into `main` and tagged as a release. Commits carry no AI co-author or session trailers.
+
+## ADR-017 — Rust toolchain: x86_64-pc-windows-gnu
+- Status: Accepted (product-owner decision, 2026-12-14)
+- Context: The dev machine has no Visual Studio / Build Tools, so the MSVC target cannot link. The GNU host toolchain (`stable-x86_64-pc-windows-gnu`, Rust 1.100.0) and WinLibs MinGW-w64 GCC 16.2 (UCRT, POSIX threads, SEH) are installed; a probe built and ran `rusqlite` with bundled SQLite 3.50.2.
+- Decision: The repository pins `stable-x86_64-pc-windows-gnu` in `rust-toolchain.toml`. C dependencies compile with MinGW-w64 GCC (UCRT flavour, to match the modern Windows CRT).
+- Consequences: No Visual Studio needed. Debugging uses gdb/lldb rather than the Visual Studio debugger. Every new native dependency must be checked on the GNU target (Copilot SDK and MXC SDK are checked in Phase 0). The shipped runtime must not depend on MinGW DLLs at run time (static libgcc/winpthread, verified in packaging tests). Authenticode signing is unaffected. Cargo output goes outside the checkout (`scripts/cargo.mjs` sets `CARGO_TARGET_DIR` to `%LOCALAPPDATA%\copilops-dev\target`) because build scripts written inside the checkout were blocked from executing on the dev machine.
 
 ## Open decisions
 - Exact Windows sandbox provider (ADR-014 spike).

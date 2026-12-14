@@ -1,6 +1,6 @@
 # Phase 0 — Repository Assessment, Architecture Reset and Phase 1 Plan
 
-Date: 2026-12-14. Status: **awaiting product-owner approval** of the revised architecture (ADR-011…015) and the Phase 1 plan (§8).
+Date: 2026-12-14. Status: **complete**. The product owner approved the revised architecture and chose the GNU Rust toolchain (ADR-017) on 2026-12-14.
 
 ## 1. Scope and method
 Inspected the repository and every specification file; audited the Windows development machine; verified external technology claims against primary sources (official docs, crate/npm registries, locally installed signed binaries). Each finding below carries its source and date. Claims that could not be verified are labelled as such.
@@ -15,7 +15,8 @@ Inspected the repository and every specification file; audited the Windows devel
 |---|---|---|
 | OS | Windows 11 Enterprise 25H2, build 26200.10251, x64, hypervisor present, 32 GB RAM | Meets MXC process/session isolation minimums (≥ 26200.9278 / 26200.9550). |
 | Rust | rustc/cargo 1.99.1, `stable-x86_64-pc-windows-msvc` | OK (copilot-sdk needs ≥ 1.94). |
-| **MSVC linker** | **`link.exe` not found; no Visual Studio or Build Tools; no Windows SDK** | **Blocker: no Rust binary can be linked.** Install Visual Studio Build Tools 2026 (winget `Microsoft.VisualStudio.BuildTools`, 18.13) with the C++ workload + Windows SDK. Needs the user (admin install). |
+| MSVC linker | `link.exe` not found; no Visual Studio or Build Tools; no Windows SDK | Not needed: the project uses the GNU toolchain (ADR-017). |
+| Rust GNU toolchain | `stable-x86_64-pc-windows-gnu` installed (Rust 1.100.0); WinLibs MinGW-w64 GCC 16.2 (UCRT, POSIX, SEH) on PATH | Probe: `rusqlite` with bundled SQLite built, linked and ran. |
 | Node / pnpm | Node 26.12.1, npm 10.8.2, pnpm 10.5.2 (Volta) | OK for Electron 45 tooling. |
 | .NET | Runtime 8.0.34 only, no SDK | No longer needed after ADR-011. |
 | WebView2 Runtime | 158.0.4370.61 | No longer needed after ADR-011. |
@@ -28,7 +29,7 @@ Inspected the repository and every specification file; audited the Windows devel
 | Topic | Finding | Source | Date |
 |---|---|---|---|
 | Claude Desktop tech | Electron app: Chromium resources, `resources/app.asar`, Squirrel updater (local install `app-19.9903.1`). | Local inspection of `%LOCALAPPDATA%\AnthropicClaude` | 2026-12-14 |
-| Mistral Vibe Desktop | Launched Nov 2026 for macOS and Windows (local and cloud coding agents). **Framework not publicly documented**; not verified. | https://www.testingcatalog.com/icymi-mistral-launches-vibe-desktop-for-macos-and-windows/ ; https://docs.mistral.ai/mistral-vibe/overview | 2026-12-14 |
+| Mistral Vibe Desktop | Electron app (v1.9.0, signed "Mistral AI SAS"): Chromium resources, `LICENSE.electron.txt`, `app.asar`; packaged with electron-builder (NSIS uninstaller, `elevate.exe`) and electron-updater (`app-update.yml`, generic HTTPS feed). Agent runtime is a separate sidecar process (`resources/bin/vibe-app-server/vibe-app-server.exe`, a bundled Python app containing `mistral_vibe` and a local harness), plus signed helper binaries in `resources/bin` and plugins made of skills + `mcp.json`. Same shell + sidecar pattern as ADR-011/012. | Local inspection of `%LOCALAPPDATA%\Programs\le-chat-desktop` ; launch: https://www.testingcatalog.com/icymi-mistral-launches-vibe-desktop-for-macos-and-windows/ | 2026-12-14 |
 | Electron | Latest stable 45.7.0 (published 2026-12-09); 46 in beta. | npm registry `electron` | 2026-12-14 |
 | Electron security | Checklist: context isolation, sandbox, validate IPC sender origin, CSP, custom protocol instead of `file://`, navigation and window-open restrictions, permission handlers. | https://github.com/electron/electron/blob/main/docs/tutorial/security.md | 2026-12-14 |
 | Electron fuses | `RunAsNode`, `nodeOptions`, `nodeCliInspect` can be disabled; `embeddedAsarIntegrityValidation` + `onlyLoadAppFromAsar` recommended together; `grantFileProtocolExtraPrivileges` should be off when not using `file://`. | https://github.com/electron/electron/blob/main/docs/tutorial/fuses.md ; asar-integrity.md | 2026-12-14 |
@@ -61,7 +62,7 @@ Unchanged by design: product requirements, UI/UX surfaces, agent architecture, R
 ## 7. Risks and unknowns
 | Risk | Severity | Mitigation |
 |---|---|---|
-| No MSVC toolchain on the dev machine | Blocker | Install VS Build Tools 2026 (C++ workload + Windows SDK) before Phase 1. |
+| GNU toolchain compatibility of native dependencies | Medium | Check each native crate on `x86_64-pc-windows-gnu` before adopting it; ship without MinGW runtime DLLs (ADR-017). |
 | Copilot SDK churn (multiple releases per day, package rename GitHub → Microsoft, protocol version conflicts in docs) | High | Pin exact versions; adapter boundary; contract tests on upgrade. |
 | Sandbox provider unproven (MXC guarantees, per-host network filtering, telemetry) | High | Phase 5 spike against `SANDBOX_DESIGN.md` §8; autonomous execution stays disabled until it passes. |
 | Copilot built-in tools bypassing CopilOps authorization | High | Out-of-process runtime in sandbox + `PreToolUse` deny + restricted built-ins; prove with a test that a read-only shell command is interceptable. |
@@ -69,12 +70,14 @@ Unchanged by design: product requirements, UI/UX surfaces, agent architecture, R
 | Electron footprint (disk ~100+ MB, idle memory) | Medium | Measure in Phase 1; lazy-load heavy views (editor, dashboard). |
 | Copilot runtime redistribution terms | Medium | Use the user's installed, signed CLI until terms are confirmed. |
 | Name "CopilOps" derives from the "Copilot" trademark | Medium | Trademark/brand review before any public release. |
-| Mistral Vibe Desktop tech stack unknown | Low | Only its interaction patterns are used as reference. |
+| Low free disk space on the dev machine (~1 GB free on C:) | High | Builds need several GB (Rust target, Electron, node_modules). Product owner to free space; debug builds use line-tables-only debug info. |
+| Cargo build scripts blocked from executing inside the checkout ("Access denied") | Medium | Rust build output lives outside the repo (`%LOCALAPPDATA%\copilops-dev\target`, via `scripts/cargo.mjs`); override with `CARGO_TARGET_DIR`. |
 
 ## 8. Phase 1 plan — Desktop foundation
-### 8.1 Prerequisites (user action)
-1. Install Visual Studio Build Tools 2026 with C++ tools and Windows SDK, e.g. `winget install --id Microsoft.VisualStudio.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` (admin prompt).
-2. Approve ADR-011…015 (or request changes).
+### 8.1 Prerequisites
+1. Rust `stable-x86_64-pc-windows-gnu` toolchain (pinned by `rust-toolchain.toml`) and MinGW-w64 GCC (UCRT) on PATH (ADR-017). Present on the dev machine.
+2. Node.js ≥ 22 and pnpm.
+3. Architecture approved by the product owner on 2026-12-14.
 
 ### 8.2 Increments (each builds and is pushed to `milestone/phase-1-desktop-foundation`)
 1. Monorepo skeleton: pnpm workspace, Cargo workspace, lint/format, CI script (`pnpm verify` = typecheck + tests + cargo test).
@@ -105,4 +108,4 @@ Out of scope for Phase 1: Copilot integration (Phase 2), sandboxed execution (Ph
 2. Approve the IPC transport (ADR-012).
 3. Approve the Copilot integration direction (ADR-013) and the sandbox candidate (ADR-014).
 4. Approve the frontend stack details (ADR-015), in particular CSS Modules + Radix instead of a utility-CSS framework.
-5. Install the MSVC Build Tools (§8.1) so Phase 1 can build.
+5. ~~Install the MSVC Build Tools~~ Superseded: the GNU toolchain is used (ADR-017).

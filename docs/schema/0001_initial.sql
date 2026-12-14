@@ -19,7 +19,7 @@ CREATE TABLE project (
   created_at       TEXT NOT NULL,
   updated_at       TEXT NOT NULL
 );
-CREATE UNIQUE INDEX project_repository_path_uq ON project(repository_path);
+CREATE UNIQUE INDEX project_repository_path_uq ON project(repository_path COLLATE NOCASE);
 
 CREATE TABLE conversation (
   id            TEXT PRIMARY KEY,
