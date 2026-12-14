@@ -1,0 +1,15 @@
+{
+  "name": "copilops-desktop-workspace",
+  "private": true,
+  "description": "CopilOps Desktop monorepo (Electron shell, React UI, Rust runtime)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "rust:build": "node scripts/cargo.mjs build --workspace",
+    "rust:test": "node scripts/cargo.mjs test --workspace",
+    "rust:lint": "node scripts/cargo.mjs clippy --workspace --all-targets -- -D warnings",
+    "rust:fmt": "node scripts/cargo.mjs fmt --all -- --check"
+  }
+}

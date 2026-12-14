@@ -1,0 +1,15 @@
+[package]
+name = "copilops-protocol"
+description = "CopilOps Desktop UI/runtime protocol types (source of truth)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
