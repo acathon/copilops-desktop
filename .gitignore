@@ -1,0 +1,42 @@
+# Rust
+/target/
+**/target/
+
+# .NET / WinUI
+bin/
+obj/
+*.user
+.vs/
+AppPackages/
+BundleArtifacts/
+
+# Frontend
+node_modules/
+dist/
+.vite/
+coverage/
+
+# Local data and logs
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.log
+logs/
+
+# Secrets — never commit
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+*.snk
+secrets/
+
+# Editors / OS
+.idea/
+.DS_Store
+Thumbs.db
+
+# Claude Code local settings
+.claude/settings.local.json
