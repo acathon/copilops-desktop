@@ -1,0 +1,394 @@
+//! Protocol contract tests: drive the real `copilops-runtime` binary over stdio,
+//! exactly as the Electron main process does (docs/API_PROTOCOL.md §10).
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Runtime {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<String>,
+    next_id: u64,
+}
+
+impl Runtime {
+    fn start(data_dir: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_copilops-runtime"))
+            .arg("--data-dir")
+            .arg(data_dir)
+            .env("COPILOPS_LOG", "warn")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn runtime");
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                match line {
+                    Ok(l) => {
+                        if tx.send(l).is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        let stdin = child.stdin.take();
+        Self {
+            child,
+            stdin,
+            lines: rx,
+            next_id: 0,
+        }
+    }
+
+    fn started(data_dir: &Path) -> Self {
+        let mut rt = Self::start(data_dir);
+        let r = rt.request(
+            "app.handshake",
+            json!({"protocol_versions":[1],"client":"contract-test","client_version":"0","nonce":"n-1"}),
+        );
+        assert_eq!(r["result"]["nonce"], "n-1", "handshake failed: {r}");
+        rt
+    }
+
+    fn send_raw(&mut self, line: &str) {
+        let stdin = self.stdin.as_mut().expect("stdin open");
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn recv(&self) -> Value {
+        let line = self.lines.recv_timeout(TIMEOUT).expect("runtime response");
+        serde_json::from_str(&line).expect("runtime writes JSON lines")
+    }
+
+    /// Next message that is a response (skips event notifications).
+    fn recv_response(&self) -> Value {
+        loop {
+            let v = self.recv();
+            if v.get("method").is_none() {
+                return v;
+            }
+        }
+    }
+
+    fn request_with(&mut self, method: &str, payload: Value, extra: Value) -> Value {
+        self.next_id += 1;
+        let id = format!("req-{}", self.next_id);
+        let mut params = json!({"protocol_version": 1, "payload": payload});
+        if let Value::Object(map) = extra {
+            for (k, v) in map {
+                params[k] = v;
+            }
+        }
+        let msg = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        self.send_raw(&msg.to_string());
+        let resp = self.recv_response();
+        assert_eq!(resp["id"], id, "response id mismatch: {resp}");
+        resp
+    }
+
+    fn request(&mut self, method: &str, payload: Value) -> Value {
+        self.request_with(method, payload, json!({}))
+    }
+
+    fn close_stdin(&mut self) {
+        self.stdin = None;
+    }
+
+    fn wait_exit(&mut self) -> std::process::ExitStatus {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "runtime did not exit");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("copilops-it-{tag}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn error_code(resp: &Value) -> i64 {
+    resp["error"]["code"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("expected error, got {resp}"))
+}
+
+#[test]
+fn command_before_handshake_is_rejected() {
+    let dir = temp_dir("pre-handshake");
+    let mut rt = Runtime::start(&dir.join("data"));
+    let r = rt.request("project.list", json!({}));
+    assert_eq!(error_code(&r), -32002);
+    assert_eq!(
+        r["error"]["data"]["error_code"],
+        "protocol.handshake_required"
+    );
+}
+
+#[test]
+fn handshake_rules() {
+    let dir = temp_dir("handshake");
+    let mut rt = Runtime::start(&dir.join("data"));
+    let bad = rt.request(
+        "app.handshake",
+        json!({"protocol_versions":[99],"client":"t","client_version":"0","nonce":"x"}),
+    );
+    assert_eq!(error_code(&bad), -32001);
+    let ok = rt.request(
+        "app.handshake",
+        json!({"protocol_versions":[1,2],"client":"t","client_version":"0","nonce":"abc"}),
+    );
+    assert_eq!(ok["result"]["protocol_version"], 1);
+    assert_eq!(ok["result"]["nonce"], "abc");
+    let again = rt.request(
+        "app.handshake",
+        json!({"protocol_versions":[1],"client":"t","client_version":"0","nonce":"y"}),
+    );
+    assert_eq!(error_code(&again), -32003);
+}
+
+#[test]
+fn envelope_errors() {
+    let dir = temp_dir("envelope");
+    let mut rt = Runtime::started(&dir.join("data"));
+
+    rt.send_raw("{not json");
+    let r = rt.recv_response();
+    assert_eq!(error_code(&r), -32700);
+    assert!(r["id"].is_null());
+
+    rt.send_raw(r#"{"jsonrpc":"2.0","id":"x1","method":"project.list"}"#);
+    assert_eq!(error_code(&rt.recv_response()), -32600);
+
+    let unknown = rt.request("project.delete_everything", json!({}));
+    assert_eq!(error_code(&unknown), -32601);
+
+    rt.send_raw(r#"{"jsonrpc":"2.0","id":"v9","method":"project.list","params":{"protocol_version":9,"payload":{}}}"#);
+    let v = rt.recv_response();
+    assert_eq!(error_code(&v), -32001);
+    assert_eq!(v["id"], "v9");
+
+    let invalid = rt.request("project.create", json!({"name": 42}));
+    assert_eq!(error_code(&invalid), -32602);
+
+    let extra = rt.request("project.list", json!({"unexpected": true}));
+    assert_eq!(error_code(&extra), -32602);
+}
+
+#[test]
+fn oversized_message_is_rejected_and_connection_survives() {
+    let dir = temp_dir("oversize");
+    let mut rt = Runtime::started(&dir.join("data"));
+    let big = "x".repeat(8 * 1024 * 1024 + 16);
+    rt.send_raw(&format!(r#"{{"jsonrpc":"2.0","id":"big","method":"project.list","params":{{"protocol_version":1,"payload":{{"pad":"{big}"}}}}}}"#));
+    let r = rt.recv_response();
+    assert_eq!(error_code(&r), -32005);
+    let ok = rt.request("project.list", json!({}));
+    assert!(ok["result"]["projects"].is_array());
+}
+
+#[test]
+fn project_lifecycle_persists_across_restarts() {
+    let dir = temp_dir("projects");
+    let data = dir.join("data");
+    let repo = dir.join("repo-a");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let project_id = {
+        let mut rt = Runtime::started(&data);
+        let created = rt.request(
+            "project.create",
+            json!({"name":"  Alpha  ","repository_path": repo.to_str().unwrap()}),
+        );
+        let project = &created["result"]["project"];
+        assert_eq!(project["name"], "Alpha", "{created}");
+        assert_eq!(project["status"], "active");
+        let event = rt.recv();
+        assert_eq!(event["method"], "event");
+        assert_eq!(event["params"]["event_type"], "project.created");
+        assert!(event["params"]["seq"].as_u64().unwrap() >= 1);
+
+        let upper = repo.to_str().unwrap().to_uppercase();
+        let dup = rt.request(
+            "project.create",
+            json!({"name":"Dup","repository_path": upper}),
+        );
+        assert_eq!(error_code(&dup), -32009);
+        assert_eq!(
+            dup["error"]["data"]["error_code"],
+            "project.repository_in_use"
+        );
+
+        let missing = rt.request(
+            "project.create",
+            json!({"name":"Missing","repository_path": dir.join("nope").to_str().unwrap()}),
+        );
+        assert_eq!(error_code(&missing), -32022);
+        assert_eq!(
+            missing["error"]["data"]["fields"][0]["field"],
+            "repository_path"
+        );
+
+        let relative = rt.request(
+            "project.create",
+            json!({"name":"Rel","repository_path":"repo-a"}),
+        );
+        assert_eq!(error_code(&relative), -32022);
+
+        project["id"].as_str().unwrap().to_string()
+    };
+
+    let mut rt = Runtime::started(&data);
+    let list = rt.request("project.list", json!({}));
+    let projects = list["result"]["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0]["id"], project_id.as_str());
+
+    let got = rt.request("project.get", json!({"project_id": project_id}));
+    assert_eq!(got["result"]["repository_available"], true);
+
+    let unknown = rt.request(
+        "project.get",
+        json!({"project_id":"01890000-0000-7000-8000-000000000000"}),
+    );
+    assert_eq!(error_code(&unknown), -32004);
+    let bad_id = rt.request("project.get", json!({"project_id":"not-a-uuid"}));
+    assert_eq!(error_code(&bad_id), -32022);
+
+    let status = rt.request("app.get_status", json!({}));
+    assert_eq!(status["result"]["project_count"], 1);
+    assert_eq!(status["result"]["schema_version"], 1);
+}
+
+#[test]
+fn idempotency_key_returns_original_result() {
+    let dir = temp_dir("idem");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let mut rt = Runtime::started(&dir.join("data"));
+    let payload = json!({"name":"Once","repository_path": repo.to_str().unwrap()});
+    let first = rt.request_with(
+        "project.create",
+        payload.clone(),
+        json!({"idempotency_key":"k-1"}),
+    );
+    let second = rt.request_with("project.create", payload, json!({"idempotency_key":"k-1"}));
+    assert_eq!(first["result"], second["result"]);
+    let list = rt.request("project.list", json!({}));
+    assert_eq!(list["result"]["projects"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn events_resync_is_ordered_and_filtered() {
+    let dir = temp_dir("resync");
+    let mut rt = Runtime::started(&dir.join("data"));
+    for name in ["one", "two", "three"] {
+        let repo = dir.join(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        let r = rt.request(
+            "project.create",
+            json!({"name": name, "repository_path": repo.to_str().unwrap()}),
+        );
+        assert!(r.get("result").is_some(), "{r}");
+    }
+    let all = rt.request("events.resync", json!({"after_seq": 0}));
+    let events = all["result"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+    assert_eq!(all["result"]["latest_seq"], seqs[2]);
+
+    let tail = rt.request("events.resync", json!({"after_seq": seqs[0], "limit": 1}));
+    assert_eq!(tail["result"]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(tail["result"]["events"][0]["seq"], seqs[1]);
+    assert_eq!(tail["result"]["has_more"], true);
+}
+
+#[test]
+fn settings_roundtrip_and_scope_validation() {
+    let dir = temp_dir("settings");
+    let mut rt = Runtime::started(&dir.join("data"));
+    let set = rt.request(
+        "settings.set",
+        json!({"scope":"global","key":"ui.sidebar_width","value":280}),
+    );
+    assert_eq!(set["result"]["ok"], true);
+    let event = rt.recv();
+    assert_eq!(event["params"]["event_type"], "setting.changed");
+    assert!(
+        event["params"]["seq"].is_null(),
+        "setting events are ephemeral"
+    );
+
+    let got = rt.request(
+        "settings.get",
+        json!({"scope":"global","key":"ui.sidebar_width"}),
+    );
+    assert_eq!(got["result"]["value"], 280);
+    let none = rt.request("settings.get", json!({"scope":"global","key":"ui.unset"}));
+    assert!(none["result"]["value"].is_null());
+
+    let bad_key = rt.request(
+        "settings.set",
+        json!({"scope":"global","key":"Bad Key","value":1}),
+    );
+    assert_eq!(error_code(&bad_key), -32022);
+    let unknown_scope = rt.request(
+        "settings.set",
+        json!({"scope":"01890000-0000-7000-8000-000000000000","key":"x","value":1}),
+    );
+    assert_eq!(error_code(&unknown_scope), -32004);
+}
+
+#[test]
+fn stdin_close_exits_cleanly() {
+    let dir = temp_dir("eof");
+    let mut rt = Runtime::started(&dir.join("data"));
+    rt.close_stdin();
+    assert!(rt.wait_exit().success());
+}
+
+#[test]
+fn shutdown_command_acknowledges_then_exits() {
+    let dir = temp_dir("shutdown");
+    let mut rt = Runtime::started(&dir.join("data"));
+    let r = rt.request("app.shutdown", json!({}));
+    assert_eq!(r["result"]["ok"], true);
+    let event = rt.recv();
+    assert_eq!(event["params"]["event_type"], "runtime.status_changed");
+    assert!(rt.wait_exit().success());
+    match rt.lines.recv_timeout(Duration::from_millis(200)) {
+        Err(RecvTimeoutError::Disconnected) | Err(RecvTimeoutError::Timeout) => {}
+        Ok(extra) => panic!("unexpected output after shutdown: {extra}"),
+    }
+}

@@ -1,0 +1,24 @@
+.splitter {
+  position: relative;
+  inline-size: 6px;
+  cursor: col-resize;
+  /* A drag handle has no native touch behaviour worth keeping. */
+  touch-action: none;
+}
+
+.splitter::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 50%;
+  border-inline-start: 1px solid var(--border-subtle);
+}
+
+.splitter:hover::after,
+.splitter:focus-visible::after {
+  border-inline-start: 2px solid var(--accent);
+}
+
+.splitter:focus-visible {
+  outline-offset: -2px;
+}

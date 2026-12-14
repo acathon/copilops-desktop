@@ -87,7 +87,7 @@ Approval decisions travel from UI to runtime, so a compromised renderer could tr
 
 ## 10. Runtime sidecar launch
 - Spawned by main with `child_process.spawn` using the absolute path inside the install directory; `shell: false`; explicit, minimal environment (no inherited `NODE_OPTIONS`, `ELECTRON_*`, or credential variables); `windowsHide: true`.
-- Before spawning, main verifies the binary's Authenticode signature matches the app's publisher (packaged builds).
+- Before spawning, main verifies the binary's Authenticode signature matches the app's publisher (packaged builds; enabled with code signing in Phase 8 — until then the binary is resolved only by absolute path inside the install directory).
 - The pipe is private to the parent; the runtime opens **no** network listener. It accepts exactly one client (its stdio) and requires the `app.handshake` exchange first.
 - The Phase 0 machine audit found a non-GitHub `copilot.exe` shim first on `PATH`. This is why binaries (runtime, Copilot runtime, tools) are always resolved by explicit, verified path.
 

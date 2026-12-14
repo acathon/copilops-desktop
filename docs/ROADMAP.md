@@ -39,6 +39,8 @@ No major architectural assumption remains unexamined. Existing code and constrai
 
 Exit: application launches, UI communicates with Rust, persistence works, and tests pass. Detailed acceptance criteria: `PHASE0_ASSESSMENT.md` §8.
 
+Status: **complete** (2026-12-14, `v0.1.0`). Results: `PHASE1_REPORT.md`.
+
 ## Phase 2 — Copilot integration
 - Provider adapter.
 - Authentication status.

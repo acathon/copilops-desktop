@@ -1,0 +1,48 @@
+// Contract between the preload bridge (window.copilops) and the main process.
+// Shared by main, preload and renderer; contains no runtime dependencies.
+import type {
+  EventEnvelope,
+  RendererCommand,
+  RequestOf,
+  RequestOutcome,
+  ResultOf,
+} from '@copilops/protocol';
+
+/** IPC channel names. The main process registers handlers for exactly these. */
+export const IPC = {
+  request: 'copilops:request',
+  selectDirectory: 'copilops:select-directory',
+  getRuntimeState: 'copilops:get-runtime-state',
+  event: 'copilops:event',
+} as const;
+
+export type RuntimeState = 'starting' | 'connected' | 'reconnecting' | 'stopped' | 'failed';
+
+export interface RuntimeStateInfo {
+  state: RuntimeState;
+  /** Human-readable reason for `reconnecting` / `failed`. */
+  detail?: string;
+}
+
+/** Messages pushed from main to the renderer on the `copilops:event` channel. */
+export type ShellMessage =
+  | { kind: 'runtime-state'; info: RuntimeStateInfo }
+  | { kind: 'runtime-event'; event: EventEnvelope };
+
+export interface RequestOptions {
+  idempotencyKey?: string;
+}
+
+/** The API exposed to the renderer as `window.copilops`. */
+export interface CopilopsBridge {
+  request<C extends RendererCommand>(
+    command: C,
+    payload: RequestOf<C>,
+    options?: RequestOptions,
+  ): Promise<RequestOutcome<ResultOf<C>>>;
+  /** Opens the native folder picker; resolves to the chosen absolute path or null. */
+  selectDirectory(): Promise<string | null>;
+  getRuntimeState(): Promise<RuntimeStateInfo>;
+  /** Subscribes to shell messages; returns an unsubscribe function. */
+  onMessage(listener: (message: ShellMessage) => void): () => void;
+}

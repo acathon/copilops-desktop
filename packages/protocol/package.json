@@ -1,0 +1,13 @@
+{
+  "name": "@copilops/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "CopilOps protocol types generated from crates/copilops-protocol",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  }
+}

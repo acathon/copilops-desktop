@@ -44,12 +44,14 @@ Event (JSON-RPC notification, runtime → client):
 4. On reconnect, the client calls `events.resync {after_seq}`; the runtime replays persisted events after that sequence, then streams live events. Ephemeral events (e.g. message deltas) are not replayed; the client refetches the affected conversation instead.
 
 ## 5. Commands
-Phase 1: `app.handshake`, `app.get_status`, `app.shutdown`, `events.resync`, `project.list`, `project.create`, `project.open`, `project.close`, `settings.get`, `settings.set`.
+Phase 1 (implemented): `app.handshake`, `app.get_status`, `app.shutdown`, `events.resync`, `project.list`, `project.create`, `project.get`, `settings.get`, `settings.set`. `app.handshake` and `app.shutdown` are reserved for the Electron main process; the renderer allowlist excludes them. Open project tabs are UI state persisted with `settings.set`, so no `project.open`/`project.close` commands exist.
 
 Later phases: `conversation.create`, `conversation.list`, `conversation.get`, `conversation.send_message`, `conversation.cancel`, `task.list`, `task.create`, `task.transition`, `agent.list`, `agent.get_execution`, `execution.cancel`, `approval.list`, `approval.decide`, `integration.list`, `integration.enable`, `integration.disable`, `request.cancel`.
 
 ## 6. Events
-`runtime.status_changed`, `conversation.message_delta` (ephemeral), `conversation.message_completed`, `execution.created`, `execution.status_changed`, `agent.started`, `agent.delegated`, `agent.completed`, `agent.failed`, `tool.authorization_requested`, `tool.started`, `tool.completed`, `approval.requested`, `approval.decided`, `task.updated`, `validation.started`, `validation.completed`.
+Phase 1 (implemented): `project.created` (persisted), `setting.changed` (ephemeral), `runtime.status_changed` (ephemeral).
+
+Planned: `runtime.status_changed`, `conversation.message_delta` (ephemeral), `conversation.message_completed`, `execution.created`, `execution.status_changed`, `agent.started`, `agent.delegated`, `agent.completed`, `agent.failed`, `tool.authorization_requested`, `tool.started`, `tool.completed`, `approval.requested`, `approval.decided`, `task.updated`, `validation.started`, `validation.completed`.
 
 Main also emits shell-local events to the renderer: `runtime.disconnected`, `runtime.reconnected`.
 

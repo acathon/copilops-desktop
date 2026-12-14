@@ -16,7 +16,7 @@ Claude Desktop and Mistral Vibe Desktop are the **interaction-quality** referenc
 - From Claude Desktop: a calm conversation column with a comfortable reading width, a composer pinned to the bottom with model and mode controls, a collapsible sidebar of conversations and projects, a side panel for artifacts and context, smooth token streaming, collapsible tool-activity cards, and minimal window chrome.
 - From Mistral Vibe Desktop: several coding sessions/agents running in parallel with a clear status list, local versus sandboxed execution made explicit, and a review-the-diff-then-accept flow.
 
-CopilOps Desktop keeps **its own identity**: its own name, logo, accent colour, iconography and copy. We do not copy another product's logos, illustrations, proprietary fonts, icons, sounds or brand colours, and we do not reproduce their screens pixel for pixel. Typography uses openly licensed fonts (proposal: Inter for UI, JetBrains Mono for code, plus an openly licensed serif for long-form reading, chosen in Phase 1).
+CopilOps Desktop keeps **its own identity**: its own name, logo, accent colour, iconography and copy. We do not copy another product's logos, illustrations, proprietary fonts, icons, sounds or brand colours, and we do not reproduce their screens pixel for pixel. Typography uses Google Fonts, self-hosted (bundled through Fontsource, OFL-1.1, never fetched at runtime): Inter for the UI and JetBrains Mono for code. An openly licensed serif for long-form reading may be added later.
 
 ## 2. Main layout
 Three resizable regions:

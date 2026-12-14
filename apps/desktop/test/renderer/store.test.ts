@@ -1,0 +1,169 @@
+import type { Project } from '@copilops/protocol';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { CopilopsBridge, ShellMessage } from '../../src/shared/bridge';
+import { CONTEXT_BOUNDS, normalizeLayout, restoreTabs, SIDEBAR_BOUNDS } from '../../src/renderer/state/layout';
+import { createStore, LAYOUT_KEY, PERSIST_DELAY_MS, TABS_KEY } from '../../src/renderer/state/store';
+
+const project = (id: string, name = id): Project => ({
+  id,
+  name,
+  repository_path: `C:\\src\\${name}`,
+  status: 'active',
+  created_at: '2026-12-14T10:00:00.000Z',
+  updated_at: '2026-12-14T10:00:00.000Z',
+});
+
+interface Call {
+  command: string;
+  payload: unknown;
+}
+
+function fakeBridge(initial: { projects: Project[]; settings?: Record<string, unknown> }) {
+  const calls: Call[] = [];
+  let listener: ((message: ShellMessage) => void) | undefined;
+  let projects = [...initial.projects];
+  const settings = new Map(Object.entries(initial.settings ?? {}));
+  const bridge = {
+    async request(command: string, payload: Record<string, unknown>) {
+      calls.push({ command, payload });
+      switch (command) {
+        case 'project.list':
+          return { ok: true, result: { projects } };
+        case 'settings.get':
+          return { ok: true, result: { value: settings.get(payload.key as string) ?? null } };
+        case 'settings.set':
+          settings.set(payload.key as string, payload.value);
+          return { ok: true, result: { ok: true } };
+        case 'events.resync':
+          return { ok: true, result: { events: [], latest_seq: 7, has_more: false } };
+        case 'app.get_status':
+          return {
+            ok: true,
+            result: {
+              runtime_version: '0.1.0',
+              protocol_version: 1,
+              uptime_ms: 1,
+              schema_version: 1,
+              project_count: projects.length,
+              latest_event_seq: 7,
+            },
+          };
+        default:
+          return { ok: false, error: { code: -32601, message: 'unknown', errorCode: 'x', retryable: false } };
+      }
+    },
+    selectDirectory: async () => null,
+    getRuntimeState: async () => ({ state: 'connected' as const }),
+    onMessage(l: (message: ShellMessage) => void) {
+      listener = l;
+      return () => {
+        listener = undefined;
+      };
+    },
+  };
+  return {
+    bridge: bridge as unknown as CopilopsBridge,
+    calls,
+    settings,
+    emit: (message: ShellMessage) => listener?.(message),
+    setProjects: (next: Project[]) => {
+      projects = next;
+    },
+  };
+}
+
+describe('layout helpers', () => {
+  test('normalizeLayout clamps and defaults', () => {
+    expect(normalizeLayout({ sidebarWidth: 10, contextWidth: 9999, contextCollapsed: true })).toEqual({
+      sidebarWidth: SIDEBAR_BOUNDS.min,
+      contextWidth: CONTEXT_BOUNDS.max,
+      contextCollapsed: true,
+    });
+    expect(normalizeLayout('garbage').sidebarWidth).toBe(SIDEBAR_BOUNDS.initial);
+  });
+
+  test('restoreTabs drops unknown and duplicate ids', () => {
+    const projects = [project('a'), project('b')];
+    expect(restoreTabs({ open: ['a', 'x', 'a', 'b'], active: 'x' }, projects)).toEqual({ open: ['a', 'b'], active: 'a' });
+    expect(restoreTabs(null, projects)).toEqual({ open: [], active: null });
+  });
+});
+
+describe('store', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  test('start loads projects, layout and persisted tabs', async () => {
+    const fake = fakeBridge({
+      projects: [project('a', 'Alpha'), project('b', 'Beta')],
+      settings: {
+        [LAYOUT_KEY]: { sidebarWidth: 300, contextWidth: 280, contextCollapsed: false },
+        [TABS_KEY]: { open: ['b', 'gone'], active: 'b' },
+      },
+    });
+    const store = createStore(fake.bridge);
+    await store.start();
+    const state = store.getState();
+    expect(state.projects.map((p) => p.name)).toEqual(['Alpha', 'Beta']);
+    expect(state.openProjectIds).toEqual(['b']);
+    expect(state.activeProjectId).toBe('b');
+    expect(state.layout.sidebarWidth).toBe(300);
+    expect(state.lastSeq).toBe(7);
+    expect(state.status?.project_count).toBe(2);
+  });
+
+  test('closing the active tab selects its right neighbour, then the left one', async () => {
+    const fake = fakeBridge({ projects: [project('a'), project('b'), project('c')] });
+    const store = createStore(fake.bridge);
+    await store.start();
+    store.openProject('a');
+    store.openProject('b');
+    store.openProject('c');
+    store.selectProject('b');
+    store.closeProject('b');
+    expect(store.getState().activeProjectId).toBe('c');
+    store.closeProject('c');
+    expect(store.getState().activeProjectId).toBe('a');
+    store.cycleProject(1);
+    expect(store.getState().activeProjectId).toBe('a');
+  });
+
+  test('layout changes are clamped and persisted once after a burst', async () => {
+    const fake = fakeBridge({ projects: [] });
+    const store = createStore(fake.bridge);
+    await store.start();
+    for (let width = 250; width < 400; width += 10) store.setLayout({ sidebarWidth: width });
+    store.setLayout({ contextWidth: 5 });
+    expect(store.getState().layout.contextWidth).toBe(CONTEXT_BOUNDS.min);
+    expect(fake.calls.filter((c) => c.command === 'settings.set')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(PERSIST_DELAY_MS + 10);
+    const writes = fake.calls.filter((c) => c.command === 'settings.set');
+    expect(writes).toHaveLength(1);
+    expect(fake.settings.get(LAYOUT_KEY)).toMatchObject({ sidebarWidth: 390, contextWidth: CONTEXT_BOUNDS.min });
+  });
+
+  test('project.created events add the project once and reconnects reload the list', async () => {
+    const fake = fakeBridge({ projects: [project('a')] });
+    const store = createStore(fake.bridge);
+    await store.start();
+    const event = {
+      protocol_version: 1,
+      event_id: 'e1',
+      seq: 9,
+      event_type: 'project.created',
+      occurred_at: '2026-12-14T10:00:00.000Z',
+      project_id: 'n',
+      payload: { project: project('n', 'New') },
+    };
+    fake.emit({ kind: 'runtime-event', event });
+    fake.emit({ kind: 'runtime-event', event });
+    expect(store.getState().projects.map((p) => p.id)).toEqual(['a', 'n']);
+    expect(store.getState().lastSeq).toBe(9);
+
+    fake.setProjects([project('a'), project('n'), project('z')]);
+    fake.emit({ kind: 'runtime-state', info: { state: 'reconnecting' } });
+    fake.emit({ kind: 'runtime-state', info: { state: 'connected' } });
+    await vi.waitFor(() => expect(store.getState().projects).toHaveLength(3));
+    expect(store.getState().runtime.state).toBe('connected');
+  });
+});
