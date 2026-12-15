@@ -31,6 +31,12 @@ export const COMMANDS = [
   'file.write',
   'terminal.run',
   'terminal.cancel',
+  'agent.list',
+  'execution.list',
+  'task.list',
+  'task.create',
+  'task.start',
+  'task.cancel',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -60,6 +66,12 @@ export const RENDERER_COMMANDS = [
   'file.write',
   'terminal.run',
   'terminal.cancel',
+  'agent.list',
+  'execution.list',
+  'task.list',
+  'task.create',
+  'task.start',
+  'task.cancel',
 ] as const;
 export type RendererCommand = (typeof RENDERER_COMMANDS)[number];
 
@@ -80,6 +92,8 @@ export const EVENT_TYPES = [
   'project.files_changed',
   'terminal.output',
   'terminal.exited',
+  'task.updated',
+  'execution.updated',
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -131,6 +145,22 @@ export type MessageRole = 'user' | 'assistant';
 export type MessageStatus = 'complete' | 'cancelled' | 'failed';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ExecutionStatus".
+ */
+export type ExecutionStatus =
+  | 'created'
+  | 'queued'
+  | 'starting'
+  | 'running'
+  | 'waiting_for_approval'
+  | 'paused'
+  | 'validating'
+  | 'succeeded'
+  | 'failed'
+  | 'cancelled'
+  | 'timed_out';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "FileKind".
  */
 export type FileKind = 'file' | 'directory';
@@ -147,6 +177,12 @@ export type GitFileStatus =
 export type ProjectStatus = 'active' | 'archived';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TaskStatus".
+ */
+export type TaskStatus =
+  'backlog' | 'ready' | 'in_progress' | 'review' | 'testing' | 'approval' | 'done' | 'failed' | 'cancelled';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "TerminalStream".
  */
 export type TerminalStream = 'stdout' | 'stderr';
@@ -157,6 +193,7 @@ export type TerminalStream = 'stdout' | 'stderr';
  */
 export interface ProtocolTypes {
   ack: Ack;
+  agent_list_result: AgentListResult;
   approval_decide_request: ApprovalDecideRequest;
   approval_list_request: ApprovalListRequest;
   approval_list_result: ApprovalListResult;
@@ -174,6 +211,8 @@ export interface ProtocolTypes {
   event_envelope: EventEnvelope;
   events_resync_request: EventsResyncRequest;
   events_resync_result: EventsResyncResult;
+  execution_list_request: ExecutionListRequest;
+  execution_list_result: ExecutionListResult;
   file_list_request: FileListRequest;
   file_list_result: FileListResult;
   file_read_request: FileReadRequest;
@@ -207,6 +246,11 @@ export interface ProtocolTypes {
   settings_get_result: SettingsGetResult;
   settings_set_request: SettingsSetRequest;
   status_result: StatusResult;
+  task_create_request: TaskCreateRequest;
+  task_list_request: TaskListRequest;
+  task_list_result: TaskListResult;
+  task_request: TaskRequest;
+  task_result: TaskResult;
   terminal_cancel_request: TerminalCancelRequest;
   terminal_exited_payload: TerminalExitedPayload;
   terminal_output_payload: TerminalOutputPayload;
@@ -221,6 +265,30 @@ export interface ProtocolTypes {
  */
 export interface Ack {
   ok: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentListResult".
+ */
+export interface AgentListResult {
+  agents: AgentDefinition[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentDefinition".
+ */
+export interface AgentDefinition {
+  description: string;
+  enabled: boolean;
+  id: string;
+  instructions: string;
+  model?: string | null;
+  name: string;
+  /**
+   * Tools the runtime allows this agent (enforced, not advisory).
+   */
+  tools: string[];
+  version: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -252,9 +320,14 @@ export interface ApprovalListResult {
  * via the `definition` "Approval".
  */
 export interface Approval {
+  /**
+   * Display name of the agent that asks.
+   */
+  agent_name: string;
   conversation_id?: string | null;
   created_at: string;
   decided_at?: string | null;
+  details?: string | null;
   diff?: string | null;
   execution_id: string;
   expires_at: string;
@@ -278,11 +351,19 @@ export interface ApprovalResult {
  * via the `definition` "Conversation".
  */
 export interface Conversation {
+  /**
+   * The agent that answers in this conversation.
+   */
+  agent_id: string;
   created_at: string;
   id: string;
   model?: string | null;
   project_id?: string | null;
   session_type: SessionType;
+  /**
+   * Set when this is an agent's working conversation for a delegated task.
+   */
+  task_id?: string | null;
   title: string;
   updated_at: string;
 }
@@ -359,6 +440,10 @@ export interface ToolActivity {
    * Result summary or the reason a call failed or was denied.
    */
   detail?: string | null;
+  /**
+   * Markdown shown for review when there is no diff (e.g. a task plan).
+   */
+  details?: string | null;
   /**
    * Unified diff of a proposed or applied file change.
    */
@@ -493,6 +578,46 @@ export interface EventsResyncResult {
   events: EventEnvelope[];
   has_more: boolean;
   latest_seq: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ExecutionListRequest".
+ */
+export interface ExecutionListRequest {
+  /**
+   * Most recent first; default 50, at most 200.
+   */
+  limit?: number | null;
+  project_id?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ExecutionListResult".
+ */
+export interface ExecutionListResult {
+  executions: Execution[];
+}
+/**
+ * One agent run (a turn of a Code conversation).
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Execution".
+ */
+export interface Execution {
+  agent_id: string;
+  agent_name: string;
+  conversation_id?: string | null;
+  error?: string | null;
+  finished_at?: string | null;
+  id: string;
+  parent_execution_id?: string | null;
+  project_id: string;
+  provider: string;
+  started_at?: string | null;
+  status: ExecutionStatus;
+  task_id?: string | null;
+  title: string;
+  tool_calls: number;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -899,6 +1024,91 @@ export interface StatusResult {
   runtime_version: string;
   schema_version: number;
   uptime_ms: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TaskCreateRequest".
+ */
+export interface TaskCreateRequest {
+  acceptance_criteria?: string[];
+  agent_id: string;
+  depends_on?: string[];
+  description?: string;
+  project_id: string;
+  /**
+   * Queue it now (it still waits for its prerequisites).
+   */
+  start?: boolean;
+  title: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TaskListRequest".
+ */
+export interface TaskListRequest {
+  project_id?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TaskListResult".
+ */
+export interface TaskListResult {
+  tasks: Task[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Task".
+ */
+export interface Task {
+  acceptance_criteria: string[];
+  agent_id: string;
+  agent_name: string;
+  attempts: number;
+  /**
+   * Starts on its own once every prerequisite is done.
+   */
+  auto_start: boolean;
+  completed_at?: string | null;
+  /**
+   * The agent's working conversation (latest attempt).
+   */
+  conversation_id?: string | null;
+  created_at: string;
+  /**
+   * Ids of the tasks that must be done first.
+   */
+  depends_on: string[];
+  description: string;
+  error?: string | null;
+  id: string;
+  /**
+   * The conversation whose agent delegated this task.
+   */
+  parent_conversation_id?: string | null;
+  priority: number;
+  project_id: string;
+  /**
+   * The agent's final report.
+   */
+  result?: string | null;
+  started_at?: string | null;
+  status: TaskStatus;
+  title: string;
+  updated_at: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TaskRequest".
+ */
+export interface TaskRequest {
+  task_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TaskResult".
+ */
+export interface TaskResult {
+  task: Task;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema

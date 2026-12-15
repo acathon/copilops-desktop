@@ -60,7 +60,15 @@ Phase 3 workbench (implemented), all scoped to one project and confined to its f
 - `file.list {project_id, path?}`, `file.read`, `file.write {…, expected_sha256?}` (the user's own edits; a stale hash fails with `file.changed`; paths outside the project fail with `policy.path_denied`).
 - `terminal.run {project_id, command}`, `terminal.cancel {run_id}`: the user's own PowerShell commands. Agents cannot reach this service.
 
-Later phases: `task.list`, `task.create`, `task.transition`, `agent.list`, `agent.get_execution`, `execution.cancel`, `approval.list`, `approval.decide`, `integration.list`, `integration.enable`, `integration.disable`, `request.cancel`.
+Phase 4 (implemented):
+- `agent.list`: agent definitions with the tools the runtime allows each.
+- `task.list {project_id?}`, `task.create {project_id, title, description?, agent_id, acceptance_criteria?, depends_on?, start?}`, `task.start {task_id}` (also retries failed and cancelled tasks), `task.cancel {task_id}`.
+- `execution.list {project_id?, limit?}`: recent agent runs with parent, status, duration and tool calls.
+- `conversation.cancel` also cancels the unfinished tasks that conversation delegated.
+- `conversation.list` leaves out agents' working conversations (`task_id` set); `conversation.get` opens them.
+- Global setting `orchestration.max_concurrent` (1-8).
+
+Later phases: `integration.list`, `integration.enable`, `integration.disable`, `request.cancel`.
 
 ## 6. Events
 Phase 1 (implemented): `project.created` (persisted), `setting.changed` (ephemeral), `runtime.status_changed` (ephemeral).
@@ -72,6 +80,8 @@ Phase 3 (implemented): `project.updated`, `approval.requested`, `approval.decide
 Planned: `runtime.status_changed`, `conversation.message_delta` (ephemeral), `conversation.message_completed`, `execution.created`, `execution.status_changed`, `agent.started`, `agent.delegated`, `agent.completed`, `agent.failed`, `tool.authorization_requested`, `tool.started`, `tool.completed`, `approval.requested`, `approval.decided`, `task.updated`, `validation.started`, `validation.completed`.
 
 Main also emits shell-local events to the renderer: `runtime.disconnected`, `runtime.reconnected`.
+
+Phase 4 (implemented): `task.updated` (persisted), `execution.updated` (ephemeral).
 
 ## 7. Schemas and code generation
 - Source of truth: Rust types in `crates/copilops-protocol` (serde + schemars).

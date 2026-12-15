@@ -110,6 +110,13 @@ Record significant decisions here. Each decision should include date, status, co
 - Decision: CodeMirror 6, loaded only when a file is opened (separate chunk). It is mounted in a shadow root, where it uses constructable stylesheets; in the document it injects `<style>` elements, which the CSP blocks. The CSP stays unchanged.
 - Consequences: Global CSS does not reach the editor; it is themed through design-token custom properties, which do.
 
+## ADR-021 — Runtime-managed agents, one conversation per run
+- Status: Accepted (2026-12-15)
+- Context: AGENT_ORCHESTRATION §9 prefers runtime-managed sessions over provider-managed subagents when isolation and observability matter.
+- Decision: A delegated task runs as a turn of its own Code conversation with its own Copilot session, agent definition and tool list. The conversation's main agent acts as the supervisor: it proposes a plan (`project_plan_tasks`), the user approves it, the runtime creates the tasks, and `project_wait_for_tasks` returns the agents' reports. The scheduler starts ready tasks under one global limit (default 3, at most 8) and only when every prerequisite is done.
+- Enforcement: tool lists are checked by the runtime on every call, whatever the model asks. Delegated agents never get the delegation tools, so the depth is one. Edits still need the user's approval. Stopping an agent stops what it delegated. After a restart interrupted tasks are failed and queued ones return to To do: nothing starts by itself.
+- Consequences: Agents of one project share its working folder; overlapping edits are caught by the file-hash check, not prevented. Worktrees per task need the sandbox work first (Phase 5). There is no separate Supervisor agent.
+
 ## Open decisions
 - Exact Windows sandbox provider (ADR-014 spike).
 - Copilot runtime launch mode and redistribution terms (ADR-013 spike).

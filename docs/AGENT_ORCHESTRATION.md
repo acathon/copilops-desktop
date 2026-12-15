@@ -104,6 +104,9 @@ Use backpressure. Do not launch unlimited sessions.
 ## 9. Integration strategy
 Initially use documented Copilot CLI/SDK capabilities. If subagent behavior is provider-managed, represent it accurately in the UI and do not pretend the runtime controls internals it cannot observe. Prefer runtime-managed independent sessions when stronger isolation and observability are required.
 
+### 9.1 Implemented (Phase 4)
+Built-in agents: the chat agent (acts as supervisor) and ten roles; architect, security reviewer, code reviewer and research agent are read-only. Limits: 12 tasks per plan, 24 unfinished tasks per conversation, 1-8 agents at once, depth one, two hours per task. Task states used so far: backlog, ready, in progress, done, failed, cancelled. An agent that cannot finish calls `project_report_blocked`, which fails the task with its reason. Not implemented: automatic retries, per-agent and per-project limits, worktrees.
+
 ## 10. Acceptance scenarios
 - Supervisor proposes a plan and waits for runtime validation.
 - Two agents execute independent tasks concurrently.

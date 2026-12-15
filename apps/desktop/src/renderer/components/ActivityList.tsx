@@ -4,7 +4,8 @@ import type { Approval, ToolActivity } from '@copilops/protocol';
 import { useState } from 'react';
 import { useAppState, useStore } from '../state/store';
 import { DiffView } from './DiffView';
-import { CheckIcon, ChevronRightIcon, CloseIcon, FileIcon, WarningIcon } from './icons';
+import { Markdown } from './Markdown';
+import { CheckIcon, ChevronRightIcon, CloseIcon, FileIcon, PlanIcon, WarningIcon } from './icons';
 import styles from './ActivityList.module.css';
 
 const STATUS_LABEL: Record<ToolActivity['status'], string> = {
@@ -33,6 +34,7 @@ export function approvalActivity(approval: Approval): ToolActivity {
     detail: null,
     approval_id: approval.id,
     diff: approval.diff ?? null,
+    details: approval.details ?? null,
   };
 }
 
@@ -56,11 +58,14 @@ export function ReviewCard({ activity }: { activity: ToolActivity }) {
   return (
     <section className={styles.review} aria-label={`Review: ${activity.title}`} data-testid="approval-card">
       <header className={styles.reviewHeader}>
-        <FileIcon size={15} />
+        {activity.diff ? <FileIcon size={15} /> : <PlanIcon size={15} />}
         <span className={styles.reviewTitle}>{activity.title}</span>
-        <span className={styles.reviewHint}>Copilot wants to make this change</span>
+        <span className={styles.reviewHint}>
+          {approval?.agent_name ?? 'The agent'} {activity.diff ? 'wants to make this change' : 'proposes this plan'}
+        </span>
       </header>
       {activity.diff ? <DiffView diff={activity.diff} maxHeight={320} /> : null}
+      {activity.details ? <Markdown text={activity.details} /> : null}
       {error ? (
         <p className={styles.error} role="alert">
           {error}
@@ -76,7 +81,7 @@ export function ReviewCard({ activity }: { activity: ToolActivity }) {
           data-testid="approve-change"
         >
           <CheckIcon size={14} />
-          {busy === 'approve' ? 'Applying…' : 'Approve'}
+          {busy === 'approve' ? 'Applying…' : activity.diff ? 'Approve' : 'Approve plan'}
         </button>
         <button
           type="button"

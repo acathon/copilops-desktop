@@ -3,6 +3,14 @@
 // command map and the request validation used by the Electron main process.
 import {
   type Ack,
+  type AgentListResult,
+  type ExecutionListRequest,
+  type ExecutionListResult,
+  type TaskCreateRequest,
+  type TaskListRequest,
+  type TaskListResult,
+  type TaskRequest,
+  type TaskResult,
   type ApprovalDecideRequest,
   type ApprovalListRequest,
   type ApprovalListResult,
@@ -83,6 +91,12 @@ export interface CommandMap {
   'file.write': { request: FileWriteRequest; result: FileWriteResult };
   'terminal.run': { request: TerminalRunRequest; result: TerminalRunResult };
   'terminal.cancel': { request: TerminalCancelRequest; result: Ack };
+  'agent.list': { request: Empty; result: AgentListResult };
+  'execution.list': { request: ExecutionListRequest; result: ExecutionListResult };
+  'task.list': { request: TaskListRequest; result: TaskListResult };
+  'task.create': { request: TaskCreateRequest; result: TaskResult };
+  'task.start': { request: TaskRequest; result: TaskResult };
+  'task.cancel': { request: TaskRequest; result: TaskResult };
 }
 
 // Compile-time guard: CommandMap must cover exactly the commands the runtime exports.

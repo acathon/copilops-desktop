@@ -2,7 +2,7 @@
 // The runtime uses its deterministic fake provider here (COPILOPS_PROVIDER=fake,
 // honoured only by unpackaged debug builds), so these tests spend no Copilot credits.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { type ElectronApplication, _electron as electron, expect, type Page, test } from '@playwright/test';
@@ -86,10 +86,18 @@ async function addProject(
   await expect(page.getByRole('tab', { name, selected: true })).toBeVisible();
 }
 
+const tempDirs: string[] = [];
+
 function tempDir(tag: string): string {
   mkdirSync(tempRoot, { recursive: true });
-  return mkdtempSync(path.join(tempRoot, `${tag}-`));
+  const dir = mkdtempSync(path.join(tempRoot, `copilops-e2e-${tag}-`));
+  tempDirs.push(dir);
+  return dir;
 }
+
+test.afterAll(() => {
+  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
 
 async function send(page: Page, text: string): Promise<void> {
   const input = page.getByTestId('composer-input');
@@ -254,7 +262,7 @@ test('work and code conversations, attachments, plan mode, search and history', 
 
   // Agents and Integrations show the real provider state.
   await page.getByTestId('nav-agents').click();
-  await expect(page.getByTestId('agent-copilot')).toContainText('Connected');
+  await expect(page.getByTestId('agent-copilot-chat')).toContainText('Connected');
   await page.getByTestId('nav-integrations').click();
   await expect(page.getByTestId('integration-copilot')).toContainText('Signed in as fake-user');
   await screenshot(page, '08-integrations');
@@ -368,6 +376,79 @@ test('a coding task: the agent reads, proposes edits, the user reviews, edits an
     await expect(panel.getByRole('status')).toHaveText('Saved');
     await expect(panel.getByRole('button', { name: 'AGENTS.md' })).toBeVisible();
     await screenshot(page, '17-project-instructions');
+  } finally {
+    await app.close();
+  }
+});
+
+test('a plan runs several agents; the dashboard and the task board follow them', async () => {
+  const { app, page } = await launch(tempDir('agents'));
+  try {
+    const repo = tempDir('repo-agents');
+    writeFileSync(path.join(repo, 'readme.md'), 'Shop\n');
+    await addProject(app, page, repo, 'Shop');
+    const plan = {
+      goal: 'Ship the checkout page',
+      tasks: [
+        { key: 'api', title: 'Checkout API', agent: 'backend-engineer', description: '[steady] [tool project_list_files {}] Build the endpoint that creates an order.' },
+        { key: 'ui', title: 'Checkout form', agent: 'frontend-engineer', description: '[steady] [tool project_list_files {}] Build the form with address and payment.' },
+        {
+          key: 'review',
+          title: 'Review the checkout',
+          agent: 'code-reviewer',
+          description: 'Review both parts.',
+          depends_on: ['api', 'ui'],
+          acceptance_criteria: ['Every finding names a file'],
+        },
+      ],
+    };
+    await send(page, `Build the checkout [tool project_plan_tasks ${JSON.stringify(plan)}] [tool project_wait_for_tasks {}]`);
+
+    // The plan is reviewed before anything starts.
+    const card = page.getByTestId('approval-card');
+    await expect(card).toContainText('Start 3 tasks');
+    await expect(card).toContainText('Ship the checkout page');
+    await expect(card).toContainText('Review the checkout — Code Reviewer (after 1, 2)');
+    await screenshot(page, '18-review-plan');
+    await card.getByTestId('approve-change').click();
+
+    // Dashboard: the supervisor and two agents at work, as a tree.
+    await page.getByTestId('nav-agents').click();
+    const live = page.getByTestId('executions-live').getByTestId('execution-row');
+    await expect(live).toHaveCount(3, { timeout: 15_000 });
+    await expect(page.getByTestId('agents-summary')).toContainText('3 working');
+    await screenshot(page, '19-agents-working');
+
+    // Board: the dependent task waits, then everything finishes.
+    await page.getByTestId('nav-tasks').click();
+    await expect(page.getByTestId('column-working').getByTestId('task-card')).toHaveCount(2);
+    await expect(page.getByTestId('column-todo')).toContainText('After Checkout API, Checkout form');
+    await screenshot(page, '20-task-board');
+    await expect(page.getByTestId('column-finished').getByTestId('task-card')).toHaveCount(3, { timeout: 60_000 });
+
+    // Details and the agent's own conversation.
+    await page.getByTestId('task-card').filter({ hasText: 'Review the checkout' }).getByRole('button').first().click();
+    const details = page.getByTestId('task-dialog');
+    await expect(details).toContainText('Every finding names a file');
+    await expect(details).toContainText('Checkout API (Done)');
+    await screenshot(page, '21-task-details');
+    await details.getByTestId('open-agent-conversation').click();
+    await expect(page.getByTestId('task-banner')).toContainText('Code Reviewer');
+    await expect(page.getByTestId('conversation-item')).toHaveCount(1); // agents' conversations are not chats
+
+    // A task created by hand, saved first and started later.
+    await page.getByTestId('nav-tasks').click();
+    await page.getByTestId('new-task').click();
+    const form = page.getByTestId('new-task-dialog');
+    await form.getByLabel('Title').fill('Document the shop');
+    await form.getByLabel('Agent').selectOption({ label: 'Documentation Agent' });
+    await form.getByLabel('Assignment').fill('Describe the shop in one sentence.');
+    await screenshot(page, '22-new-task');
+    await form.getByRole('button', { name: 'Save for later' }).click();
+    const saved = page.getByTestId('column-todo').getByTestId('task-card');
+    await expect(saved).toContainText('Documentation Agent');
+    await saved.getByRole('button', { name: 'Start' }).click();
+    await expect(page.getByTestId('column-finished').getByTestId('task-card')).toHaveCount(4, { timeout: 30_000 });
   } finally {
     await app.close();
   }

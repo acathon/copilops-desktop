@@ -95,5 +95,8 @@ pub trait ChatProvider: Send + Sync {
     async fn sign_in(&self) -> CopilotStatus;
     async fn start_turn(&self, request: TurnRequest) -> Result<mpsc::Receiver<TurnEvent>, String>;
     async fn cancel(&self, conversation_id: &str);
+    /// Frees resources of a conversation that is finished for now (it can be
+    /// continued later from its provider session id).
+    async fn release(&self, _conversation_id: &str) {}
     async fn shutdown(&self);
 }

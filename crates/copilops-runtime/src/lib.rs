@@ -5,6 +5,7 @@
 pub mod api;
 pub mod conversations;
 pub mod error;
+pub mod orchestrator;
 pub mod persistence;
 pub mod provider;
 pub mod system;

@@ -5,6 +5,7 @@ import type { Conversation, Project } from '@copilops/protocol';
 import { type ReactNode, useId, useState } from 'react';
 import {
   type AppState,
+  chats,
   conversationsOfProject,
   currentConversationId,
   type Page,
@@ -241,7 +242,7 @@ export function Sidebar({ onSearch, onAddProject, onToggleContext }: SidebarProp
       ? workConversations(state)
       : activeProject
         ? conversationsOfProject(state, activeProject.id)
-        : state.conversationList.filter((c) => c.session_type === 'code');
+        : chats(state).filter((c) => c.session_type === 'code');
   const onHome = !state.page && currentConversationId(state) === null;
 
   return (

@@ -3,6 +3,7 @@
 pub mod agent_work;
 pub mod conversations;
 pub mod events;
+pub mod orchestration;
 pub mod projects;
 pub mod settings;
 
@@ -38,6 +39,11 @@ const MIGRATIONS: &[Migration] = &[
         version: 4,
         name: "agent_tools",
         sql: include_str!("../../migrations/0004_agent_tools.sql"),
+    },
+    Migration {
+        version: 5,
+        name: "orchestration",
+        sql: include_str!("../../migrations/0005_orchestration.sql"),
     },
 ];
 

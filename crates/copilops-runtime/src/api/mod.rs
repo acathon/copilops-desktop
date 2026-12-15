@@ -8,7 +8,8 @@ pub mod transport;
 
 use crate::conversations::ConversationService;
 use crate::error::{AppError, AppResult};
-use crate::persistence::{self, Database, agent_work, events, projects, settings};
+use crate::orchestrator::Orchestrator;
+use crate::persistence::{self, Database, agent_work, events, orchestration, projects, settings};
 use crate::provider::ChatProvider;
 use crate::terminal::TerminalService;
 use crate::time::{new_id, now_rfc3339};
@@ -24,11 +25,13 @@ use copilops_protocol::{
     SettingsSetRequest, StatusResult, commands, events as event_types,
 };
 use copilops_protocol::{
-    ApprovalDecideRequest, ApprovalListRequest, ApprovalListResult, ApprovalResult,
-    ConversationCancelRequest, ConversationGetRequest, ConversationListRequest, ConversationResult,
-    CopilotGetStatusRequest, FileListRequest, FileListResult, FileReadRequest, FileReadResult,
-    FileWriteRequest, FileWriteResult, FilesChangedPayload, GitDiffRequest, GitStatusRequest,
-    TerminalCancelRequest, TerminalRunRequest, TerminalRunResult,
+    AgentListResult, ApprovalDecideRequest, ApprovalListRequest, ApprovalListResult,
+    ApprovalResult, ConversationCancelRequest, ConversationGetRequest, ConversationListRequest,
+    ConversationResult, CopilotGetStatusRequest, ExecutionListRequest, ExecutionListResult,
+    FileListRequest, FileListResult, FileReadRequest, FileReadResult, FileWriteRequest,
+    FileWriteResult, FilesChangedPayload, GitDiffRequest, GitStatusRequest, TaskListRequest,
+    TaskListResult, TaskRequest, TaskResult, TerminalCancelRequest, TerminalRunRequest,
+    TerminalRunResult,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -86,6 +89,7 @@ pub struct Server {
     provider: Arc<dyn ChatProvider>,
     conversations: ConversationService,
     tools: ToolService,
+    orchestrator: Orchestrator,
     terminal: TerminalService,
     sink: EventSink,
 }
@@ -127,7 +131,10 @@ where
     let writer_task = tokio::spawn(write_lines(writer, rx));
     let sink = EventSink(tx.clone());
     // Nothing from a previous run is still waiting: close it, never replay it.
-    let (expired, failed) = db.with_conn(|conn| agent_work::recover_interrupted(conn))?;
+    let (expired, failed) = db.with_conn(|conn| {
+        let (expired, failed) = agent_work::recover_interrupted(conn)?;
+        Ok((expired, failed + orchestration::recover_tasks(conn)?))
+    })?;
     if expired + failed > 0 {
         tracing::info!(
             expired,
@@ -136,14 +143,18 @@ where
         );
     }
     let tools = ToolService::new(db.clone(), sink.clone());
+    let conversations = ConversationService::new(
+        db.clone(),
+        Arc::clone(&provider),
+        sink.clone(),
+        work_dir,
+        tools.clone(),
+    );
+    let orchestrator = Orchestrator::start(db.clone(), sink.clone(), conversations.clone());
+    tools.set_task_authority(orchestrator.authority());
     let server = Arc::new(Server {
-        conversations: ConversationService::new(
-            db.clone(),
-            Arc::clone(&provider),
-            sink.clone(),
-            work_dir,
-            tools.clone(),
-        ),
+        conversations,
+        orchestrator,
         terminal: TerminalService::new(db.clone(), sink.clone()),
         tools,
         db,
@@ -194,6 +205,7 @@ where
             break;
         }
     }
+    server.orchestrator.stop();
     server.terminal.cancel_all().await;
     server.provider.shutdown().await;
     drop(tx);
@@ -276,6 +288,9 @@ fn is_mutating(method: &str) -> bool {
             | commands::APPROVAL_DECIDE
             | commands::FILE_WRITE
             | commands::TERMINAL_RUN
+            | commands::TASK_CREATE
+            | commands::TASK_START
+            | commands::TASK_CANCEL
             | commands::SETTINGS_SET
             | commands::CONVERSATION_CREATE
             | commands::CONVERSATION_SEND_MESSAGE
@@ -438,8 +453,44 @@ impl Server {
             }
             commands::CONVERSATION_CANCEL => {
                 let request: ConversationCancelRequest = parse(payload)?;
+                // Stopping an agent stops everything it delegated.
+                self.orchestrator
+                    .cancel_delegated(&request.conversation_id)
+                    .await?;
                 self.conversations.cancel(&request.conversation_id).await?;
                 Outcome::of(Ack { ok: true })
+            }
+            commands::AGENT_LIST => {
+                expect_empty(&payload)?;
+                let agents = self.orchestrator.agents().await?;
+                Outcome::of(AgentListResult { agents })
+            }
+            commands::EXECUTION_LIST => {
+                let request: ExecutionListRequest = parse(payload)?;
+                let executions = self
+                    .orchestrator
+                    .executions(request.project_id, request.limit)
+                    .await?;
+                Outcome::of(ExecutionListResult { executions })
+            }
+            commands::TASK_LIST => {
+                let request: TaskListRequest = parse(payload)?;
+                let tasks = self.orchestrator.tasks(request.project_id).await?;
+                Outcome::of(TaskListResult { tasks })
+            }
+            commands::TASK_CREATE => {
+                let task = self.orchestrator.create(parse(payload)?).await?;
+                Outcome::of(TaskResult { task })
+            }
+            commands::TASK_START => {
+                let request: TaskRequest = parse(payload)?;
+                let task = self.orchestrator.queue(&request.task_id).await?;
+                Outcome::of(TaskResult { task })
+            }
+            commands::TASK_CANCEL => {
+                let request: TaskRequest = parse(payload)?;
+                let task = self.orchestrator.cancel(&request.task_id).await?;
+                Outcome::of(TaskResult { task })
             }
             commands::APPROVAL_LIST => {
                 let request: ApprovalListRequest = parse(payload)?;

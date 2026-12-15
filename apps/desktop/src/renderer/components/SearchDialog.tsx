@@ -2,7 +2,7 @@
 // conversations. Arrow keys move the selection, Enter opens it, Esc closes.
 import type { Conversation, Project } from '@copilops/protocol';
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from 'react';
-import { useAppState, useStore } from '../state/store';
+import { chats, useAppState, useStore } from '../state/store';
 import { ChatIcon, CodeIcon, FolderIcon, SearchIcon } from './icons';
 import styles from './SearchDialog.module.css';
 
@@ -41,7 +41,7 @@ export function SearchDialog({ open, onClose }: { open: boolean; onClose: () => 
           .filter((p) => matches(p.name) || matches(p.repository_path))
           .map((p): Result => ({ kind: 'project', id: p.id, label: p.name, detail: p.repository_path, project: p }))
       : []),
-    ...state.conversationList
+    ...chats(state)
       .filter((c) => matches(c.title))
       .map(
         (c): Result => ({
