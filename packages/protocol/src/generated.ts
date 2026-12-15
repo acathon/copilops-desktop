@@ -22,6 +22,15 @@ export const COMMANDS = [
   'conversation.get',
   'conversation.send_message',
   'conversation.cancel',
+  'approval.list',
+  'approval.decide',
+  'git.status',
+  'git.diff',
+  'file.list',
+  'file.read',
+  'file.write',
+  'terminal.run',
+  'terminal.cancel',
 ] as const;
 export type Command = (typeof COMMANDS)[number];
 
@@ -42,6 +51,15 @@ export const RENDERER_COMMANDS = [
   'conversation.get',
   'conversation.send_message',
   'conversation.cancel',
+  'approval.list',
+  'approval.decide',
+  'git.status',
+  'git.diff',
+  'file.list',
+  'file.read',
+  'file.write',
+  'terminal.run',
+  'terminal.cancel',
 ] as const;
 export type RendererCommand = (typeof RENDERER_COMMANDS)[number];
 
@@ -56,9 +74,30 @@ export const EVENT_TYPES = [
   'conversation.message_delta',
   'conversation.turn_finished',
   'copilot.status_changed',
+  'conversation.tool_activity',
+  'approval.requested',
+  'approval.decided',
+  'project.files_changed',
+  'terminal.output',
+  'terminal.exited',
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ApprovalDecision".
+ */
+export type ApprovalDecision = 'approve' | 'reject';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ApprovalStatus".
+ */
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'cancelled';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RiskLevel".
+ */
+export type RiskLevel = 'low' | 'medium' | 'high' | 'critical';
 /**
  * The two working modes. A Work conversation has no project and no repository
  * context; a Code conversation belongs to exactly one project.
@@ -67,6 +106,11 @@ export type EventType = (typeof EVENT_TYPES)[number];
  * via the `definition` "SessionType".
  */
 export type SessionType = 'work' | 'code';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ActivityStatus".
+ */
+export type ActivityStatus = 'running' | 'awaiting_approval' | 'succeeded' | 'failed' | 'denied';
 /**
  * How the agent should handle a message. Tools stay denied in every mode until
  * the harness authorizes them (Phase 5).
@@ -87,9 +131,25 @@ export type MessageRole = 'user' | 'assistant';
 export type MessageStatus = 'complete' | 'cancelled' | 'failed';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FileKind".
+ */
+export type FileKind = 'file' | 'directory';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GitFileStatus".
+ */
+export type GitFileStatus =
+  'modified' | 'added' | 'deleted' | 'renamed' | 'copied' | 'type_changed' | 'untracked' | 'conflicted';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ProjectStatus".
  */
 export type ProjectStatus = 'active' | 'archived';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TerminalStream".
+ */
+export type TerminalStream = 'stdout' | 'stderr';
 
 /**
  * Bundle of every protocol type, used only to export one JSON Schema document
@@ -97,6 +157,10 @@ export type ProjectStatus = 'active' | 'archived';
  */
 export interface ProtocolTypes {
   ack: Ack;
+  approval_decide_request: ApprovalDecideRequest;
+  approval_list_request: ApprovalListRequest;
+  approval_list_result: ApprovalListResult;
+  approval_result: ApprovalResult;
   conversation: Conversation;
   conversation_cancel_request: ConversationCancelRequest;
   conversation_create_request: ConversationCreateRequest;
@@ -110,6 +174,17 @@ export interface ProtocolTypes {
   event_envelope: EventEnvelope;
   events_resync_request: EventsResyncRequest;
   events_resync_result: EventsResyncResult;
+  file_list_request: FileListRequest;
+  file_list_result: FileListResult;
+  file_read_request: FileReadRequest;
+  file_read_result: FileReadResult;
+  file_write_request: FileWriteRequest;
+  file_write_result: FileWriteResult;
+  files_changed_payload: FilesChangedPayload;
+  git_diff_request: GitDiffRequest;
+  git_diff_result: GitDiffResult;
+  git_status_request: GitStatusRequest;
+  git_status_result: GitStatusResult;
   handshake_request: HandshakeRequest;
   handshake_result: HandshakeResult;
   message: Message;
@@ -132,6 +207,12 @@ export interface ProtocolTypes {
   settings_get_result: SettingsGetResult;
   settings_set_request: SettingsSetRequest;
   status_result: StatusResult;
+  terminal_cancel_request: TerminalCancelRequest;
+  terminal_exited_payload: TerminalExitedPayload;
+  terminal_output_payload: TerminalOutputPayload;
+  terminal_run_request: TerminalRunRequest;
+  terminal_run_result: TerminalRunResult;
+  tool_activity_payload: ToolActivityPayload;
   turn_finished_payload: TurnFinishedPayload;
 }
 /**
@@ -140,6 +221,57 @@ export interface ProtocolTypes {
  */
 export interface Ack {
   ok: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ApprovalDecideRequest".
+ */
+export interface ApprovalDecideRequest {
+  approval_id: string;
+  decision: ApprovalDecision;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ApprovalListRequest".
+ */
+export interface ApprovalListRequest {
+  project_id?: string | null;
+  status?: ApprovalStatus | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ApprovalListResult".
+ */
+export interface ApprovalListResult {
+  approvals: Approval[];
+}
+/**
+ * An agent operation that needs the user's decision.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "Approval".
+ */
+export interface Approval {
+  conversation_id?: string | null;
+  created_at: string;
+  decided_at?: string | null;
+  diff?: string | null;
+  execution_id: string;
+  expires_at: string;
+  id: string;
+  path?: string | null;
+  project_id: string;
+  risk_level: RiskLevel;
+  status: ApprovalStatus;
+  title: string;
+  tool: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ApprovalResult".
+ */
+export interface ApprovalResult {
+  approval: Approval;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -197,6 +329,10 @@ export interface ConversationGetResult {
  */
 export interface Message {
   /**
+   * Tool calls the agent made while writing an assistant message.
+   */
+  activity: ToolActivity[];
+  /**
    * Project files attached to a user message, relative to the project folder.
    */
   attachments: string[];
@@ -212,10 +348,38 @@ export interface Message {
   status: MessageStatus;
 }
 /**
+ * One agent tool call as shown in the conversation.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolActivity".
+ */
+export interface ToolActivity {
+  approval_id?: string | null;
+  /**
+   * Result summary or the reason a call failed or was denied.
+   */
+  detail?: string | null;
+  /**
+   * Unified diff of a proposed or applied file change.
+   */
+  diff?: string | null;
+  /**
+   * The tool invocation id.
+   */
+  id: string;
+  status: ActivityStatus;
+  /**
+   * Short human description, e.g. "Read src/main.rs".
+   */
+  title: string;
+  tool: string;
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "StreamingTurn".
  */
 export interface StreamingTurn {
+  activity: ToolActivity[];
   content: string;
   turn_id: string;
 }
@@ -332,6 +496,148 @@ export interface EventsResyncResult {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FileListRequest".
+ */
+export interface FileListRequest {
+  /**
+   * Folder relative to the project; omit for the project folder.
+   */
+  path?: string | null;
+  project_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FileListResult".
+ */
+export interface FileListResult {
+  entries: FileEntry[];
+  path: string;
+  truncated: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FileEntry".
+ */
+export interface FileEntry {
+  kind: FileKind;
+  name: string;
+  /**
+   * Path relative to the project folder, with forward slashes.
+   */
+  path: string;
+  size?: number | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FileReadRequest".
+ */
+export interface FileReadRequest {
+  path: string;
+  project_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FileReadResult".
+ */
+export interface FileReadResult {
+  content: string;
+  path: string;
+  /**
+   * SHA-256 of the content; pass it back to `file.write` to detect concurrent changes.
+   */
+  sha256: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FileWriteRequest".
+ */
+export interface FileWriteRequest {
+  content: string;
+  expected_sha256?: string | null;
+  path: string;
+  project_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FileWriteResult".
+ */
+export interface FileWriteResult {
+  path: string;
+  sha256: string;
+}
+/**
+ * `project.files_changed` payload.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FilesChangedPayload".
+ */
+export interface FilesChangedPayload {
+  paths: string[];
+  project_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GitDiffRequest".
+ */
+export interface GitDiffRequest {
+  path?: string | null;
+  project_id: string;
+  staged?: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GitDiffResult".
+ */
+export interface GitDiffResult {
+  diff: string;
+  truncated: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GitStatusRequest".
+ */
+export interface GitStatusRequest {
+  project_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GitStatusResult".
+ */
+export interface GitStatusResult {
+  ahead: number;
+  /**
+   * Git was found on this machine.
+   */
+  available: boolean;
+  behind: number;
+  branch?: string | null;
+  changes: GitFileChange[];
+  is_repository: boolean;
+  message?: string | null;
+  /**
+   * More changes exist than were returned.
+   */
+  truncated: boolean;
+  upstream?: string | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "GitFileChange".
+ */
+export interface GitFileChange {
+  original_path?: string | null;
+  /**
+   * Path relative to the repository root, with forward slashes.
+   */
+  path: string;
+  /**
+   * The change is staged in the index.
+   */
+  staged: boolean;
+  status: GitFileStatus;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "HandshakeRequest".
  */
 export interface HandshakeRequest {
@@ -423,6 +729,10 @@ export interface ProjectGetRequest {
  * via the `definition` "ProjectGetResult".
  */
 export interface ProjectGetResult {
+  /**
+   * Repository instruction files that the agent reads (e.g. `AGENTS.md`).
+   */
+  instruction_files: string[];
   project: Project;
   /**
    * Whether the repository directory still exists.
@@ -589,6 +899,63 @@ export interface StatusResult {
   runtime_version: string;
   schema_version: number;
   uptime_ms: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TerminalCancelRequest".
+ */
+export interface TerminalCancelRequest {
+  run_id: string;
+}
+/**
+ * `terminal.exited` payload.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TerminalExitedPayload".
+ */
+export interface TerminalExitedPayload {
+  cancelled: boolean;
+  exit_code?: number | null;
+  project_id: string;
+  run_id: string;
+}
+/**
+ * `terminal.output` payload.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TerminalOutputPayload".
+ */
+export interface TerminalOutputPayload {
+  data: string;
+  project_id: string;
+  run_id: string;
+  stream: TerminalStream;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TerminalRunRequest".
+ */
+export interface TerminalRunRequest {
+  command: string;
+  project_id: string;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TerminalRunResult".
+ */
+export interface TerminalRunResult {
+  run_id: string;
+}
+/**
+ * `conversation.tool_activity` payload.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolActivityPayload".
+ */
+export interface ToolActivityPayload {
+  activity: ToolActivity;
+  conversation_id: string;
+  turn_id: string;
 }
 /**
  * `conversation.turn_finished` payload.

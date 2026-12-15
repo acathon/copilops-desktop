@@ -13,6 +13,10 @@ copilops-protocol = { path = "crates/copilops-protocol" }
 async-trait = "0.1.92"
 # Official Copilot SDK, external-streams build: CopilOps spawns and owns the CLI process.
 copilot-sdk = { version = "=2.0.12", default-features = false }
+# Project file access: .gitignore-aware walking, unified diffs, content hashes.
+ignore = "0.4.35"
+similar = "3.3.0"
+sha2 = "0.11.3"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }

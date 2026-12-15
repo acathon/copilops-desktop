@@ -38,6 +38,15 @@ pub mod commands {
     pub const CONVERSATION_GET: &str = "conversation.get";
     pub const CONVERSATION_SEND_MESSAGE: &str = "conversation.send_message";
     pub const CONVERSATION_CANCEL: &str = "conversation.cancel";
+    pub const APPROVAL_LIST: &str = "approval.list";
+    pub const APPROVAL_DECIDE: &str = "approval.decide";
+    pub const GIT_STATUS: &str = "git.status";
+    pub const GIT_DIFF: &str = "git.diff";
+    pub const FILE_LIST: &str = "file.list";
+    pub const FILE_READ: &str = "file.read";
+    pub const FILE_WRITE: &str = "file.write";
+    pub const TERMINAL_RUN: &str = "terminal.run";
+    pub const TERMINAL_CANCEL: &str = "terminal.cancel";
 
     /// Every command the runtime accepts.
     pub const ALL: &[&str] = &[
@@ -58,6 +67,15 @@ pub mod commands {
         CONVERSATION_GET,
         CONVERSATION_SEND_MESSAGE,
         CONVERSATION_CANCEL,
+        APPROVAL_LIST,
+        APPROVAL_DECIDE,
+        GIT_STATUS,
+        GIT_DIFF,
+        FILE_LIST,
+        FILE_READ,
+        FILE_WRITE,
+        TERMINAL_RUN,
+        TERMINAL_CANCEL,
     ];
 
     /// Commands the renderer may send. Lifecycle commands are reserved for the
@@ -78,6 +96,15 @@ pub mod commands {
         CONVERSATION_GET,
         CONVERSATION_SEND_MESSAGE,
         CONVERSATION_CANCEL,
+        APPROVAL_LIST,
+        APPROVAL_DECIDE,
+        GIT_STATUS,
+        GIT_DIFF,
+        FILE_LIST,
+        FILE_READ,
+        FILE_WRITE,
+        TERMINAL_RUN,
+        TERMINAL_CANCEL,
     ];
 }
 
@@ -100,6 +127,18 @@ pub mod events {
     pub const CONVERSATION_TURN_FINISHED: &str = "conversation.turn_finished";
     /// Ephemeral: Copilot availability or sign-in state changed.
     pub const COPILOT_STATUS_CHANGED: &str = "copilot.status_changed";
+    /// Ephemeral: an agent tool call started, changed state or finished.
+    pub const CONVERSATION_TOOL_ACTIVITY: &str = "conversation.tool_activity";
+    /// Persisted: an agent operation is waiting for the user's decision.
+    pub const APPROVAL_REQUESTED: &str = "approval.requested";
+    /// Persisted: an approval was approved, rejected, expired or cancelled.
+    pub const APPROVAL_DECIDED: &str = "approval.decided";
+    /// Ephemeral: files in a project were changed through CopilOps.
+    pub const PROJECT_FILES_CHANGED: &str = "project.files_changed";
+    /// Ephemeral: output of a terminal command.
+    pub const TERMINAL_OUTPUT: &str = "terminal.output";
+    /// Ephemeral: a terminal command ended.
+    pub const TERMINAL_EXITED: &str = "terminal.exited";
 
     pub const ALL: &[&str] = &[
         RUNTIME_STATUS_CHANGED,
@@ -112,6 +151,12 @@ pub mod events {
         CONVERSATION_MESSAGE_DELTA,
         CONVERSATION_TURN_FINISHED,
         COPILOT_STATUS_CHANGED,
+        CONVERSATION_TOOL_ACTIVITY,
+        APPROVAL_REQUESTED,
+        APPROVAL_DECIDED,
+        PROJECT_FILES_CHANGED,
+        TERMINAL_OUTPUT,
+        TERMINAL_EXITED,
     ];
 }
 
@@ -343,6 +388,8 @@ pub struct ProjectGetResult {
     pub project: Project,
     /// Whether the repository directory still exists.
     pub repository_available: bool,
+    /// Repository instruction files that the agent reads (e.g. `AGENTS.md`).
+    pub instruction_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -494,6 +541,8 @@ pub struct Message {
     /// Project files attached to a user message, relative to the project folder.
     pub attachments: Vec<String>,
     pub execution_mode: Option<ExecutionMode>,
+    /// Tool calls the agent made while writing an assistant message.
+    pub activity: Vec<ToolActivity>,
     pub created_at: String,
 }
 
@@ -549,6 +598,7 @@ pub struct ConversationGetResult {
 pub struct StreamingTurn {
     pub turn_id: String,
     pub content: String,
+    pub activity: Vec<ToolActivity>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -601,6 +651,291 @@ pub struct MessageAddedPayload {
     pub message: Message,
 }
 
+// ---------------------------------------------------------------------------
+// Agent tools and approvals
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityStatus {
+    Running,
+    AwaitingApproval,
+    Succeeded,
+    Failed,
+    Denied,
+}
+
+/// One agent tool call as shown in the conversation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolActivity {
+    /// The tool invocation id.
+    pub id: String,
+    pub tool: String,
+    /// Short human description, e.g. "Read src/main.rs".
+    pub title: String,
+    pub status: ActivityStatus,
+    /// Result summary or the reason a call failed or was denied.
+    pub detail: Option<String>,
+    pub approval_id: Option<String>,
+    /// Unified diff of a proposed or applied file change.
+    pub diff: Option<String>,
+}
+
+/// `conversation.tool_activity` payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolActivityPayload {
+    pub conversation_id: String,
+    pub turn_id: String,
+    pub activity: ToolActivity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Pending,
+    Approved,
+    Rejected,
+    Expired,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLevel {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+/// An agent operation that needs the user's decision.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Approval {
+    pub id: String,
+    pub project_id: String,
+    pub conversation_id: Option<String>,
+    pub execution_id: String,
+    pub tool: String,
+    pub title: String,
+    pub path: Option<String>,
+    pub diff: Option<String>,
+    pub risk_level: RiskLevel,
+    pub status: ApprovalStatus,
+    pub created_at: String,
+    pub expires_at: String,
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalListRequest {
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub status: Option<ApprovalStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalListResult {
+    pub approvals: Vec<Approval>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Approve,
+    Reject,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalDecideRequest {
+    pub approval_id: String,
+    pub decision: ApprovalDecision,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalResult {
+    pub approval: Approval,
+}
+
+// ---------------------------------------------------------------------------
+// Git, files and terminal (user-initiated, scoped to one project)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GitFileStatus {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
+    Copied,
+    TypeChanged,
+    Untracked,
+    Conflicted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GitFileChange {
+    /// Path relative to the repository root, with forward slashes.
+    pub path: String,
+    pub original_path: Option<String>,
+    pub status: GitFileStatus,
+    /// The change is staged in the index.
+    pub staged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitStatusRequest {
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GitStatusResult {
+    /// Git was found on this machine.
+    pub available: bool,
+    pub is_repository: bool,
+    pub branch: Option<String>,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    pub changes: Vec<GitFileChange>,
+    /// More changes exist than were returned.
+    pub truncated: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitDiffRequest {
+    pub project_id: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub staged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GitDiffResult {
+    pub diff: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    File,
+    Directory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileEntry {
+    pub name: String,
+    /// Path relative to the project folder, with forward slashes.
+    pub path: String,
+    pub kind: FileKind,
+    pub size: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileListRequest {
+    pub project_id: String,
+    /// Folder relative to the project; omit for the project folder.
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileListResult {
+    pub path: String,
+    pub entries: Vec<FileEntry>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileReadRequest {
+    pub project_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileReadResult {
+    pub path: String,
+    pub content: String,
+    /// SHA-256 of the content; pass it back to `file.write` to detect concurrent changes.
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileWriteRequest {
+    pub project_id: String,
+    pub path: String,
+    pub content: String,
+    #[serde(default)]
+    pub expected_sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FileWriteResult {
+    pub path: String,
+    pub sha256: String,
+}
+
+/// `project.files_changed` payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FilesChangedPayload {
+    pub project_id: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalRunRequest {
+    pub project_id: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalRunResult {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalCancelRequest {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalStream {
+    Stdout,
+    Stderr,
+}
+
+/// `terminal.output` payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalOutputPayload {
+    pub run_id: String,
+    pub project_id: String,
+    pub stream: TerminalStream,
+    pub data: String,
+}
+
+/// `terminal.exited` payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalExitedPayload {
+    pub run_id: String,
+    pub project_id: String,
+    pub exit_code: Option<i32>,
+    pub cancelled: bool,
+}
+
 /// Bundle of every protocol type, used only to export one JSON Schema document
 /// from which TypeScript types are generated.
 #[derive(JsonSchema)]
@@ -643,6 +978,27 @@ pub struct ProtocolTypes {
     message_delta_payload: MessageDeltaPayload,
     turn_finished_payload: TurnFinishedPayload,
     message_added_payload: MessageAddedPayload,
+    tool_activity_payload: ToolActivityPayload,
+    approval_list_request: ApprovalListRequest,
+    approval_list_result: ApprovalListResult,
+    approval_decide_request: ApprovalDecideRequest,
+    approval_result: ApprovalResult,
+    git_status_request: GitStatusRequest,
+    git_status_result: GitStatusResult,
+    git_diff_request: GitDiffRequest,
+    git_diff_result: GitDiffResult,
+    file_list_request: FileListRequest,
+    file_list_result: FileListResult,
+    file_read_request: FileReadRequest,
+    file_read_result: FileReadResult,
+    file_write_request: FileWriteRequest,
+    file_write_result: FileWriteResult,
+    files_changed_payload: FilesChangedPayload,
+    terminal_run_request: TerminalRunRequest,
+    terminal_run_result: TerminalRunResult,
+    terminal_cancel_request: TerminalCancelRequest,
+    terminal_output_payload: TerminalOutputPayload,
+    terminal_exited_payload: TerminalExitedPayload,
 }
 
 /// Machine-readable description of the protocol for code generation.

@@ -3,6 +3,23 @@
 // command map and the request validation used by the Electron main process.
 import {
   type Ack,
+  type ApprovalDecideRequest,
+  type ApprovalListRequest,
+  type ApprovalListResult,
+  type ApprovalResult,
+  type FileListRequest,
+  type FileListResult,
+  type FileReadRequest,
+  type FileReadResult,
+  type FileWriteRequest,
+  type FileWriteResult,
+  type GitDiffRequest,
+  type GitDiffResult,
+  type GitStatusRequest,
+  type GitStatusResult,
+  type TerminalCancelRequest,
+  type TerminalRunRequest,
+  type TerminalRunResult,
   type Command,
   type ConversationCancelRequest,
   type ConversationCreateRequest,
@@ -57,6 +74,15 @@ export interface CommandMap {
   'conversation.get': { request: ConversationGetRequest; result: ConversationGetResult };
   'conversation.send_message': { request: SendMessageRequest; result: SendMessageResult };
   'conversation.cancel': { request: ConversationCancelRequest; result: Ack };
+  'approval.list': { request: ApprovalListRequest; result: ApprovalListResult };
+  'approval.decide': { request: ApprovalDecideRequest; result: ApprovalResult };
+  'git.status': { request: GitStatusRequest; result: GitStatusResult };
+  'git.diff': { request: GitDiffRequest; result: GitDiffResult };
+  'file.list': { request: FileListRequest; result: FileListResult };
+  'file.read': { request: FileReadRequest; result: FileReadResult };
+  'file.write': { request: FileWriteRequest; result: FileWriteResult };
+  'terminal.run': { request: TerminalRunRequest; result: TerminalRunResult };
+  'terminal.cancel': { request: TerminalCancelRequest; result: Ack };
 }
 
 // Compile-time guard: CommandMap must cover exactly the commands the runtime exports.

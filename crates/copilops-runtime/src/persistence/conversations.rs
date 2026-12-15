@@ -2,7 +2,7 @@
 
 use crate::error::AppResult;
 use copilops_protocol::{
-    Conversation, ExecutionMode, Message, MessageRole, MessageStatus, SessionType,
+    Conversation, ExecutionMode, Message, MessageRole, MessageStatus, SessionType, ToolActivity,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
@@ -172,6 +172,10 @@ fn message_from_row(r: &Row<'_>) -> rusqlite::Result<Message> {
             Some("ask") => Some(ExecutionMode::Ask),
             _ => None,
         },
+        activity: meta
+            .get("activity")
+            .and_then(|v| serde_json::from_value::<Vec<ToolActivity>>(v.clone()).ok())
+            .unwrap_or_default(),
         created_at: r.get(6)?,
     })
 }
@@ -190,6 +194,7 @@ pub fn append_message(conn: &Connection, message: &mut Message) -> AppResult<()>
         "model": message.model,
         "attachments": message.attachments,
         "execution_mode": message.execution_mode,
+        "activity": message.activity,
     });
     conn.execute(
         "INSERT INTO message (id, conversation_id, sequence, role, content, content_format, metadata_json, created_at)

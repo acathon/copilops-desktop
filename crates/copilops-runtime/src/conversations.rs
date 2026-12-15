@@ -3,15 +3,16 @@
 
 use crate::api::EventSink;
 use crate::error::{AppError, AppResult};
-use crate::persistence::{Database, conversations as repo, events, projects};
-use crate::provider::{ChatProvider, DEFAULT_MODEL, TurnEvent, TurnRequest};
+use crate::persistence::{Database, conversations as repo, events, projects, settings};
+use crate::provider::{ChatProvider, DEFAULT_MODEL, ToolExecutor, TurnEvent, TurnRequest};
 use crate::time::{new_id, now_rfc3339};
+use crate::tools::{self, ToolService};
 use crate::validation;
 use copilops_protocol::{
     Conversation, ConversationCreateRequest, ConversationGetResult, ConversationListRequest,
     ConversationListResult, EventEnvelope, ExecutionMode, Message, MessageAddedPayload,
-    MessageDeltaPayload, MessageRole, MessageStatus, SendMessageRequest, SendMessageResult,
-    SessionType, StreamingTurn, TurnFinishedPayload, events as event_types,
+    MessageDeltaPayload, MessageRole, MessageStatus, Project, SendMessageRequest,
+    SendMessageResult, SessionType, StreamingTurn, TurnFinishedPayload, events as event_types,
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -19,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_TITLE: &str = "New conversation";
+/// Per-project setting holding the user's instructions for the agent.
+pub const INSTRUCTIONS_KEY: &str = "project.instructions";
 pub const MAX_MESSAGE_CHARS: usize = 32_000;
 const MAX_TITLE_CHARS: usize = 80;
 /// Files attached to one message, and the size limit of each.
@@ -145,6 +148,7 @@ pub struct ConversationService {
     /// Empty CopilOps-owned folder used as the working directory of Work
     /// conversations, which have no project.
     work_dir: PathBuf,
+    tools: ToolService,
 }
 
 fn title_from(content: &str) -> String {
@@ -182,6 +186,7 @@ impl ConversationService {
         provider: Arc<dyn ChatProvider>,
         sink: EventSink,
         work_dir: PathBuf,
+        tools: ToolService,
     ) -> Self {
         Self {
             db,
@@ -189,7 +194,27 @@ impl ConversationService {
             sink,
             active: Arc::new(Mutex::new(HashMap::new())),
             work_dir,
+            tools,
         }
+    }
+
+    async fn project(&self, project_id: &str) -> AppResult<Project> {
+        validation::uuid("project_id", project_id)?;
+        let id = project_id.to_string();
+        self.db
+            .call(move |conn| projects::get(conn, &id))
+            .await?
+            .ok_or_else(|| AppError::not_found("project.not_found", "Project not found"))
+    }
+
+    async fn user_instructions(&self, project_id: &str) -> Option<String> {
+        let id = project_id.to_string();
+        self.db
+            .call(move |conn| settings::get(conn, &id, INSTRUCTIONS_KEY))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
     }
 
     async fn project_dir(&self, project_id: &str) -> AppResult<PathBuf> {
@@ -294,6 +319,7 @@ impl ConversationService {
             .map(|t| StreamingTurn {
                 turn_id: t.turn_id.clone(),
                 content: t.content.clone(),
+                activity: self.tools.activity_of(conversation_id),
             });
         Ok(ConversationGetResult {
             conversation,
@@ -318,9 +344,13 @@ impl ConversationService {
         }
         let conversation = self.conversation(&request.conversation_id).await?;
         let project_id = conversation.project_id.clone();
-        let working_directory = match &project_id {
-            Some(project_id) => {
-                let dir = self.project_dir(project_id).await?;
+        let project = match &project_id {
+            Some(id) => Some(self.project(id).await?),
+            None => None,
+        };
+        let working_directory = match &project {
+            Some(project) => {
+                let dir = PathBuf::from(&project.repository_path);
                 if !dir.is_dir() {
                     return Err(AppError::conflict(
                         "project.repository_unavailable",
@@ -376,6 +406,33 @@ impl ConversationService {
                 },
             );
         }
+        let (tools, instructions): (Option<Arc<dyn ToolExecutor>>, Option<String>) = match &project
+        {
+            Some(project) => {
+                if let Err(e) = self
+                    .tools
+                    .begin_turn(
+                        &project.id,
+                        &conversation.id,
+                        &turn_id,
+                        &working_directory,
+                        self.provider.name(),
+                    )
+                    .await
+                {
+                    if let Ok(mut active) = self.active.lock() {
+                        active.remove(&conversation.id);
+                    }
+                    return Err(e);
+                }
+                let user = self.user_instructions(&project.id).await;
+                (
+                    Some(Arc::new(self.tools.clone())),
+                    Some(tools::code_instructions(&project.name, user.as_deref())),
+                )
+            }
+            None => (None, None),
+        };
 
         let now = now_rfc3339();
         let title = if conversation.title == DEFAULT_TITLE {
@@ -394,6 +451,7 @@ impl ConversationService {
             model: Some(model.clone()),
             attachments: attached.iter().map(|f| f.relative.clone()).collect(),
             execution_mode: Some(execution_mode),
+            activity: Vec::new(),
             created_at: now.clone(),
         };
         let mut updated = conversation.clone();
@@ -433,6 +491,11 @@ impl ConversationService {
                 if let Ok(mut active) = self.active.lock() {
                     active.remove(&conversation.id);
                 }
+                if project.is_some() {
+                    self.tools
+                        .end_turn(&conversation.id, MessageStatus::Failed, Some(&e.message))
+                        .await;
+                }
                 return Err(e);
             }
         };
@@ -457,6 +520,8 @@ impl ConversationService {
             model: model.clone(),
             execution_mode,
             prompt: compose_prompt(&content, &attached),
+            tools,
+            instructions,
         };
         let service = self.clone();
         let turn = turn_id.clone();
@@ -483,6 +548,7 @@ impl ConversationService {
             .contains_key(conversation_id);
         if in_progress {
             self.provider.cancel(conversation_id).await;
+            self.tools.cancel_pending(conversation_id).await;
         }
         Ok(())
     }
@@ -565,6 +631,13 @@ impl ConversationService {
             }
         };
 
+        let activity = if project_id.is_some() {
+            self.tools
+                .end_turn(&conversation_id, status, error.as_deref())
+                .await
+        } else {
+            Vec::new()
+        };
         let now = now_rfc3339();
         let mut assistant = Message {
             id: new_id(),
@@ -577,6 +650,7 @@ impl ConversationService {
             model: Some(model),
             attachments: Vec::new(),
             execution_mode: None,
+            activity,
             created_at: now.clone(),
         };
         let mut updated = conversation;

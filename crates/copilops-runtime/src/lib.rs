@@ -7,8 +7,11 @@ pub mod conversations;
 pub mod error;
 pub mod persistence;
 pub mod provider;
+pub mod terminal;
 pub mod time;
+pub mod tools;
 pub mod validation;
+pub mod workspace;
 
 use error::{AppError, AppResult};
 use persistence::Database;

@@ -8,10 +8,13 @@ pub mod transport;
 
 use crate::conversations::ConversationService;
 use crate::error::{AppError, AppResult};
-use crate::persistence::{self, Database, events, projects, settings};
+use crate::persistence::{self, Database, agent_work, events, projects, settings};
 use crate::provider::ChatProvider;
+use crate::terminal::TerminalService;
 use crate::time::{new_id, now_rfc3339};
+use crate::tools::ToolService;
 use crate::validation;
+use crate::workspace::{self, Actor, ProjectFs};
 use copilops_protocol::{
     Ack, EVENT_METHOD, ErrorCode, EventEnvelope, EventsResyncRequest, EventsResyncResult,
     HandshakeRequest, HandshakeResult, JSONRPC_VERSION, MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
@@ -21,14 +24,17 @@ use copilops_protocol::{
     SettingsSetRequest, StatusResult, commands, events as event_types,
 };
 use copilops_protocol::{
+    ApprovalDecideRequest, ApprovalListRequest, ApprovalListResult, ApprovalResult,
     ConversationCancelRequest, ConversationGetRequest, ConversationListRequest, ConversationResult,
-    CopilotGetStatusRequest,
+    CopilotGetStatusRequest, FileListRequest, FileListResult, FileReadRequest, FileReadResult,
+    FileWriteRequest, FileWriteResult, FilesChangedPayload, GitDiffRequest, GitStatusRequest,
+    TerminalCancelRequest, TerminalRunRequest, TerminalRunResult,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -79,6 +85,8 @@ pub struct Server {
     idempotency: Mutex<HashMap<String, Value>>,
     provider: Arc<dyn ChatProvider>,
     conversations: ConversationService,
+    tools: ToolService,
+    terminal: TerminalService,
     sink: EventSink,
 }
 
@@ -118,13 +126,26 @@ where
     let (tx, rx) = mpsc::channel::<String>(1024);
     let writer_task = tokio::spawn(write_lines(writer, rx));
     let sink = EventSink(tx.clone());
+    // Nothing from a previous run is still waiting: close it, never replay it.
+    let (expired, failed) = db.with_conn(|conn| agent_work::recover_interrupted(conn))?;
+    if expired + failed > 0 {
+        tracing::info!(
+            expired,
+            failed,
+            "closed approvals and executions interrupted by the last shutdown"
+        );
+    }
+    let tools = ToolService::new(db.clone(), sink.clone());
     let server = Arc::new(Server {
         conversations: ConversationService::new(
             db.clone(),
             Arc::clone(&provider),
             sink.clone(),
             work_dir,
+            tools.clone(),
         ),
+        terminal: TerminalService::new(db.clone(), sink.clone()),
+        tools,
         db,
         started: Instant::now(),
         session: Mutex::new(Session::default()),
@@ -173,6 +194,7 @@ where
             break;
         }
     }
+    server.terminal.cancel_all().await;
     server.provider.shutdown().await;
     drop(tx);
     drop(server);
@@ -251,6 +273,9 @@ fn is_mutating(method: &str) -> bool {
         method,
         commands::PROJECT_CREATE
             | commands::PROJECT_SET_PINNED
+            | commands::APPROVAL_DECIDE
+            | commands::FILE_WRITE
+            | commands::TERMINAL_RUN
             | commands::SETTINGS_SET
             | commands::CONVERSATION_CREATE
             | commands::CONVERSATION_SEND_MESSAGE
@@ -414,6 +439,51 @@ impl Server {
             commands::CONVERSATION_CANCEL => {
                 let request: ConversationCancelRequest = parse(payload)?;
                 self.conversations.cancel(&request.conversation_id).await?;
+                Outcome::of(Ack { ok: true })
+            }
+            commands::APPROVAL_LIST => {
+                let request: ApprovalListRequest = parse(payload)?;
+                let approvals = self.tools.list(request.project_id, request.status).await?;
+                Outcome::of(ApprovalListResult { approvals })
+            }
+            commands::APPROVAL_DECIDE => {
+                let request: ApprovalDecideRequest = parse(payload)?;
+                let (approval, event) = self
+                    .tools
+                    .decide(&request.approval_id, request.decision)
+                    .await?;
+                let mut outcome = Outcome::of(ApprovalResult { approval })?;
+                outcome.events.push(event);
+                Ok(outcome)
+            }
+            commands::GIT_STATUS => {
+                let request: GitStatusRequest = parse(payload)?;
+                let fs = self.project_fs(&request.project_id).await?;
+                Outcome::of(workspace::git::status(&fs).await)
+            }
+            commands::GIT_DIFF => {
+                let request: GitDiffRequest = parse(payload)?;
+                let fs = self.project_fs(&request.project_id).await?;
+                Outcome::of(
+                    workspace::git::diff(&fs, request.path.as_deref(), request.staged).await?,
+                )
+            }
+            commands::FILE_LIST => self.file_list(parse(payload)?).await,
+            commands::FILE_READ => self.file_read(parse(payload)?).await,
+            commands::FILE_WRITE => self.file_write(parse(payload)?).await,
+            commands::TERMINAL_RUN => {
+                let request: TerminalRunRequest = parse(payload)?;
+                let fs = self.project_fs(&request.project_id).await?;
+                let run_id = self
+                    .terminal
+                    .run(&request.project_id, fs.root(), &request.command)
+                    .await?;
+                Outcome::of(TerminalRunResult { run_id })
+            }
+            commands::TERMINAL_CANCEL => {
+                let request: TerminalCancelRequest = parse(payload)?;
+                validation::uuid("run_id", &request.run_id)?;
+                self.terminal.cancel(&request.run_id).await?;
                 Outcome::of(Ack { ok: true })
             }
             _ => Err(AppError::new(
@@ -597,10 +667,96 @@ impl Server {
             .await?
             .ok_or_else(|| AppError::not_found("project.not_found", "Project not found"))?;
         let repository_available = std::path::Path::new(&project.repository_path).is_dir();
+        let instruction_files = ProjectFs::open(Path::new(&project.repository_path))
+            .map(|fs| fs.instruction_files())
+            .unwrap_or_default();
         Outcome::of(ProjectGetResult {
             project,
             repository_available,
+            instruction_files,
         })
+    }
+
+    /// The project's folder with the runtime's path policy.
+    async fn project_fs(&self, project_id: &str) -> AppResult<ProjectFs> {
+        validation::uuid("project_id", project_id)?;
+        let id = project_id.to_string();
+        let project = self
+            .db
+            .call(move |conn| projects::get(conn, &id))
+            .await?
+            .ok_or_else(|| AppError::not_found("project.not_found", "Project not found"))?;
+        ProjectFs::open(Path::new(&project.repository_path))
+    }
+
+    async fn file_list(&self, req: FileListRequest) -> AppResult<Outcome> {
+        let fs = self.project_fs(&req.project_id).await?;
+        let path = req.path.unwrap_or_default();
+        let (path, entries, truncated) =
+            tokio::task::spawn_blocking(move || fs.list(&path, 1, 2000))
+                .await
+                .map_err(|e| AppError::internal("list files", e))??;
+        Outcome::of(FileListResult {
+            path,
+            entries,
+            truncated,
+        })
+    }
+
+    async fn file_read(&self, req: FileReadRequest) -> AppResult<Outcome> {
+        let fs = self.project_fs(&req.project_id).await?;
+        let (path, content, sha256) =
+            tokio::task::spawn_blocking(move || fs.read_text(&req.path, Actor::User))
+                .await
+                .map_err(|e| AppError::internal("read file", e))??;
+        Outcome::of(FileReadResult {
+            path,
+            content,
+            sha256,
+        })
+    }
+
+    /// The user's own edit (from the editor): scoped to the project, audited.
+    async fn file_write(&self, req: FileWriteRequest) -> AppResult<Outcome> {
+        let fs = self.project_fs(&req.project_id).await?;
+        let project_id = req.project_id.clone();
+        let (path, sha256) = tokio::task::spawn_blocking(move || {
+            fs.write_text(
+                &req.path,
+                &req.content,
+                req.expected_sha256.as_deref().map(Some),
+                Actor::User,
+            )
+        })
+        .await
+        .map_err(|e| AppError::internal("write file", e))??;
+        {
+            let (project, path, sha) = (project_id.clone(), path.clone(), sha256.clone());
+            self.db
+                .call(move |conn| {
+                    agent_work::audit(
+                        conn,
+                        Some(&project),
+                        None,
+                        "file.written",
+                        "user",
+                        Some("local-user"),
+                        &json!({ "path": path, "sha256": sha }),
+                    )
+                })
+                .await?;
+        }
+        let changed = events::ephemeral(
+            event_types::PROJECT_FILES_CHANGED,
+            Some(&project_id),
+            serde_json::to_value(FilesChangedPayload {
+                project_id: project_id.clone(),
+                paths: vec![path.clone()],
+            })?,
+        );
+        let mut outcome = Outcome::of(FileWriteResult { path, sha256 })?;
+        outcome.events.push(changed);
+        Ok(outcome)
     }
 
     async fn project_set_pinned(&self, req: ProjectSetPinnedRequest) -> AppResult<Outcome> {
