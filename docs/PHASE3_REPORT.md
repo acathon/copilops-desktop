@@ -23,6 +23,7 @@ Date: 2026-12-15 · Branch: `milestone/phase-3-workspace-shell` · Release: v0.3
 ## Defects found on the way
 - The Copilot signature check failed when CopilOps was started from PowerShell 7 (inherited `PSModulePath`). It failed closed. Windows PowerShell is now started by absolute path without that variable.
 - The editor first rendered unstyled because the CSP blocked its injected styles; the functional test passed and only the screenshot showed it. The test now checks the styling.
+- Reopening a file could overwrite restored unsaved text when two loads finished out of order (found as an intermittent end-to-end failure). Each load now has a purpose and re-checks the editor state after reading; the scenario passed 10 of 10 repeated runs.
 
 ## Limitations
 - No sandbox yet: agents cannot run commands, tests or builds.

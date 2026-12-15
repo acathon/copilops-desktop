@@ -85,6 +85,7 @@ export function EditorPane({ projectId, path }: { projectId: string; path: strin
   const [status, setStatus] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
   const version = filesVersion[projectId] ?? 0;
+  const seenVersion = useRef(version);
   const fileKey = `${projectId}:${path}`;
 
   const save = useCallback(async () => {
@@ -109,13 +110,17 @@ export function EditorPane({ projectId, path }: { projectId: string; path: strin
   saveRef.current = save;
 
   const load = useCallback(
-    async (replace: boolean) => {
+    // open: first load. refresh: the file may have changed on disk. reload: the
+    // user chose to drop their version. State is checked again after the read,
+    // because the user can type (or another load can finish) while it runs.
+    async (purpose: 'open' | 'refresh' | 'reload') => {
       const outcome = await store.readFile(projectId, path);
       if (!outcome.ok) {
         setStatus(outcome.error.message);
         return;
       }
-      if (outcome.result.sha256 === sha.current && !replace) return;
+      if (purpose === 'open' && view.current) return;
+      if (purpose === 'refresh' && (!view.current || dirtyRef.current || outcome.result.sha256 === sha.current)) return;
       // Text left unsaved earlier comes back on first open; an explicit reload drops it.
       const draft = view.current ? undefined : unsaved.get(fileKey);
       sha.current = draft ? draft.sha : outcome.result.sha256;
@@ -167,7 +172,7 @@ export function EditorPane({ projectId, path }: { projectId: string; path: strin
   );
 
   useEffect(() => {
-    void load(true);
+    void load('open');
     return () => {
       view.current?.destroy();
       view.current = null;
@@ -178,7 +183,9 @@ export function EditorPane({ projectId, path }: { projectId: string; path: strin
   // An approved agent edit or a terminal command changed files: reload if nothing is unsaved.
   // biome-ignore lint/correctness/useExhaustiveDependencies: react to file changes only.
   useEffect(() => {
-    if (version > 0 && !dirtyRef.current) void load(false);
+    if (version === seenVersion.current) return;
+    seenVersion.current = version;
+    void load('refresh');
   }, [version]);
 
   return (
@@ -196,7 +203,7 @@ export function EditorPane({ projectId, path }: { projectId: string; path: strin
           {status}
         </span>
         {conflict ? (
-          <button type="button" className="btn btn-ghost" onClick={() => void load(true)}>
+          <button type="button" className="btn btn-ghost" onClick={() => void load('reload')}>
             Reload
           </button>
         ) : null}
