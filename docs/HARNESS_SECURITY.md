@@ -59,6 +59,18 @@ Run configured build, test, lint, static analysis, security checks, and human re
 
 Unknown operations default to deny or require explicit user configuration.
 
+### 4.1 Implemented so far (Phase 3)
+| Rule | Enforcement |
+|---|---|
+| Only CopilOps tools | SDK tool allowlist, deny-by-default pre-tool hook, unknown names refused and audited by the runtime |
+| Stay inside the project | Relative paths only; `..`, drive letters, alternate data streams, device names and `.git` refused; the canonical target must be under the canonical project folder (defeats links) |
+| No likely secrets | `.env*`, key and certificate files, SSH/cloud credential folders refused to agents, also in search results |
+| Edits need approval | Allow-once, bound to an operation hash; file hash re-checked before an atomic write; stop, timeout and restart cancel |
+| Record everything | `execution`, `tool_invocation`, `approval`, append-only `audit_event`; file contents are never copied into audit arguments |
+| Commands | Not offered to agents. The terminal runs only what the user types |
+
+Known limits: secret detection is by file name, so a credential pasted into a normal source file is readable. A file could be swapped for a link between the path check and the write by another process running as the user.
+
 ## 5. Approval record
 Store:
 - Approval ID.

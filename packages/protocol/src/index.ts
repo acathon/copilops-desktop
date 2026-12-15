@@ -3,6 +3,23 @@
 // command map and the request validation used by the Electron main process.
 import {
   type Ack,
+  type ApprovalDecideRequest,
+  type ApprovalListRequest,
+  type ApprovalListResult,
+  type ApprovalResult,
+  type FileListRequest,
+  type FileListResult,
+  type FileReadRequest,
+  type FileReadResult,
+  type FileWriteRequest,
+  type FileWriteResult,
+  type GitDiffRequest,
+  type GitDiffResult,
+  type GitStatusRequest,
+  type GitStatusResult,
+  type TerminalCancelRequest,
+  type TerminalRunRequest,
+  type TerminalRunResult,
   type Command,
   type ConversationCancelRequest,
   type ConversationCreateRequest,
@@ -24,6 +41,8 @@ import {
   type ProjectGetRequest,
   type ProjectGetResult,
   type ProjectListResult,
+  type ProjectResult,
+  type ProjectSetPinnedRequest,
   RENDERER_COMMANDS,
   type RendererCommand,
   type SettingsGetRequest,
@@ -45,6 +64,7 @@ export interface CommandMap {
   'project.list': { request: Empty; result: ProjectListResult };
   'project.create': { request: ProjectCreateRequest; result: ProjectCreateResult };
   'project.get': { request: ProjectGetRequest; result: ProjectGetResult };
+  'project.set_pinned': { request: ProjectSetPinnedRequest; result: ProjectResult };
   'settings.get': { request: SettingsGetRequest; result: SettingsGetResult };
   'settings.set': { request: SettingsSetRequest; result: Ack };
   'copilot.get_status': { request: CopilotGetStatusRequest; result: CopilotStatus };
@@ -54,6 +74,15 @@ export interface CommandMap {
   'conversation.get': { request: ConversationGetRequest; result: ConversationGetResult };
   'conversation.send_message': { request: SendMessageRequest; result: SendMessageResult };
   'conversation.cancel': { request: ConversationCancelRequest; result: Ack };
+  'approval.list': { request: ApprovalListRequest; result: ApprovalListResult };
+  'approval.decide': { request: ApprovalDecideRequest; result: ApprovalResult };
+  'git.status': { request: GitStatusRequest; result: GitStatusResult };
+  'git.diff': { request: GitDiffRequest; result: GitDiffResult };
+  'file.list': { request: FileListRequest; result: FileListResult };
+  'file.read': { request: FileReadRequest; result: FileReadResult };
+  'file.write': { request: FileWriteRequest; result: FileWriteResult };
+  'terminal.run': { request: TerminalRunRequest; result: TerminalRunResult };
+  'terminal.cancel': { request: TerminalCancelRequest; result: Ack };
 }
 
 // Compile-time guard: CommandMap must cover exactly the commands the runtime exports.

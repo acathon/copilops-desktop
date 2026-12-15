@@ -30,45 +30,50 @@
   min-block-size: 0;
 }
 
+/* Integrated title bar: draggable, with room for the native caption buttons. */
 .header {
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--space-3);
+  gap: 8px;
   block-size: var(--header-height);
-  /* Leave room for the native caption buttons (Window Controls Overlay). */
-  padding-inline: var(--space-3)
-    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)) + var(--space-2));
+  padding-inline: 8px
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 140px)) + 8px);
   app-region: drag;
-  -webkit-app-region: drag;
   user-select: none;
 }
 
 /* With the context panel open the header no longer reaches the caption buttons. */
 .app[data-context-collapsed="false"] .header {
-  padding-inline-end: var(--space-3);
+  padding-inline-end: 8px;
 }
 
 .headerStart {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-2);
+  gap: 8px;
+  padding-inline-end: 4px;
 }
 
-.headerStart button,
 .headerEnd button {
   app-region: no-drag;
-  -webkit-app-region: no-drag;
 }
 
 .headerTitle {
+  min-inline-size: 0;
+  padding-inline: 6px;
+  overflow: hidden;
   color: var(--text-secondary);
   font-size: var(--text-sm);
   font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .headerEnd {
   display: flex;
+  flex: none;
   align-items: center;
   margin-inline-start: auto;
 }
@@ -76,43 +81,32 @@
 .iconButton {
   display: grid;
   place-items: center;
-  inline-size: 32px;
-  block-size: 32px;
+  inline-size: 30px;
+  block-size: 30px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary);
 }
 
-.iconButton:hover {
+.iconButton:hover,
+.iconButton[aria-expanded="true"] {
   background: var(--surface-hover);
   color: var(--text-primary);
 }
 
-.workspace {
-  display: grid;
+.workspace,
+.panel,
+.chat {
+  display: flex;
   flex: 1;
+  flex-direction: column;
+  min-inline-size: 0;
   min-block-size: 0;
 }
 
-.welcome {
+/* Conversation | editor, side by side, when a file is open. */
+.panel[data-split="true"] {
   display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: var(--space-3);
-  padding: var(--space-6) var(--space-6) 12vh;
-  text-align: center;
-}
-
-.welcome h1 {
-  margin-block-start: var(--space-2);
-  font-size: var(--text-display);
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.welcome p {
-  max-inline-size: 460px;
-  margin-block-end: var(--space-3);
-  color: var(--text-secondary);
+  grid-template-columns: minmax(360px, 1fr) minmax(0, 1.1fr);
 }

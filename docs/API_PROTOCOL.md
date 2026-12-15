@@ -46,10 +46,28 @@ Event (JSON-RPC notification, runtime → client):
 ## 5. Commands
 Phase 1 (implemented): `app.handshake`, `app.get_status`, `app.shutdown`, `events.resync`, `project.list`, `project.create`, `project.get`, `settings.get`, `settings.set`. `app.handshake` and `app.shutdown` are reserved for the Electron main process; the renderer allowlist excludes them. Open project tabs are UI state persisted with `settings.set`, so no `project.open`/`project.close` commands exist.
 
-Later phases: `conversation.create`, `conversation.list`, `conversation.get`, `conversation.send_message`, `conversation.cancel`, `task.list`, `task.create`, `task.transition`, `agent.list`, `agent.get_execution`, `execution.cancel`, `approval.list`, `approval.decide`, `integration.list`, `integration.enable`, `integration.disable`, `request.cancel`.
+Phase 2 (implemented): `copilot.get_status`, `copilot.sign_in`, `conversation.create`, `conversation.list`, `conversation.get`, `conversation.send_message`, `conversation.cancel`.
+
+Phase 3 shell (implemented):
+- `project.set_pinned {project_id, pinned}` → `{project}`; `Project.pinned` reports it.
+- `conversation.create {project_id?}`: with a project it creates a Code conversation; without one a Work conversation (`session_type: "work"`, `project_id: null`). Work conversations run in an empty CopilOps-owned folder (`<data dir>\work`), never in a project.
+- `conversation.list {project_id?, session_type?, limit?}`: filters are optional; `limit` defaults to 200 (max 500), most recently updated first.
+- `conversation.send_message {conversation_id, content, model?, execution_mode?, attachments?}`: `execution_mode` is `ask` (default) or `plan`. `attachments` are absolute paths of files the user picked; the runtime accepts them only in Code conversations, resolves each path (following links) and refuses anything outside the project folder, not a regular file, larger than 256 KB, not UTF-8 text, or more than 5 files. The runtime reads the files itself and appends them to the prompt; the stored message keeps the text as typed plus `attachments` (paths relative to the project) and `execution_mode`.
+
+Phase 3 workbench (implemented), all scoped to one project and confined to its folder by the runtime:
+- `approval.list {project_id?, status?}`, `approval.decide {approval_id, decision: approve|reject}`. A decision covers that one operation; deciding twice fails with `approval.not_pending`.
+- `git.status {project_id}`, `git.diff {project_id, path?, staged?}` (read-only; no fsmonitor, external diff or textconv).
+- `file.list {project_id, path?}`, `file.read`, `file.write {…, expected_sha256?}` (the user's own edits; a stale hash fails with `file.changed`; paths outside the project fail with `policy.path_denied`).
+- `terminal.run {project_id, command}`, `terminal.cancel {run_id}`: the user's own PowerShell commands. Agents cannot reach this service.
+
+Later phases: `task.list`, `task.create`, `task.transition`, `agent.list`, `agent.get_execution`, `execution.cancel`, `approval.list`, `approval.decide`, `integration.list`, `integration.enable`, `integration.disable`, `request.cancel`.
 
 ## 6. Events
 Phase 1 (implemented): `project.created` (persisted), `setting.changed` (ephemeral), `runtime.status_changed` (ephemeral).
+
+Phase 2 (implemented): `conversation.created` and `conversation.message_added` (persisted); `conversation.turn_started`, `conversation.message_delta`, `conversation.turn_finished` and `copilot.status_changed` (ephemeral).
+
+Phase 3 (implemented): `project.updated`, `approval.requested`, `approval.decided` (persisted); `conversation.tool_activity`, `project.files_changed`, `terminal.output`, `terminal.exited` (ephemeral). Tool activity is also stored with the assistant message.
 
 Planned: `runtime.status_changed`, `conversation.message_delta` (ephemeral), `conversation.message_completed`, `execution.created`, `execution.status_changed`, `agent.started`, `agent.delegated`, `agent.completed`, `agent.failed`, `tool.authorization_requested`, `tool.started`, `tool.completed`, `approval.requested`, `approval.decided`, `task.updated`, `validation.started`, `validation.completed`.
 

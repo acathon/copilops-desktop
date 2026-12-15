@@ -12,10 +12,14 @@ import type {
 export const IPC = {
   request: 'copilops:request',
   selectDirectory: 'copilops:select-directory',
+  selectFiles: 'copilops:select-files',
   getRuntimeState: 'copilops:get-runtime-state',
   setTheme: 'copilops:set-theme',
   event: 'copilops:event',
 } as const;
+
+/** Files the picker returns at once (the runtime accepts at most 5 per message). */
+export const MAX_SELECTED_FILES = 5;
 
 export type ThemeName = 'dark' | 'light';
 export const THEMES: readonly ThemeName[] = ['dark', 'light'];
@@ -46,6 +50,12 @@ export interface CopilopsBridge {
   ): Promise<RequestOutcome<ResultOf<C>>>;
   /** Opens the native folder picker; resolves to the chosen absolute path or null. */
   selectDirectory(): Promise<string | null>;
+  /**
+   * Opens the native file picker in `defaultPath` and resolves to the chosen
+   * absolute paths (at most MAX_SELECTED_FILES; empty when cancelled). The
+   * runtime still checks every path against the conversation's project.
+   */
+  selectFiles(defaultPath?: string): Promise<string[]>;
   getRuntimeState(): Promise<RuntimeStateInfo>;
   /** Matches native window chrome (caption buttons, background) to the UI theme. */
   setTheme(theme: ThemeName): Promise<void>;

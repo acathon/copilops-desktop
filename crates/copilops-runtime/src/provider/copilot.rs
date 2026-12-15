@@ -10,12 +10,18 @@
 //! Until the harness and sandbox exist (Phase 5) sessions are chat-only: an empty
 //! tool allowlist, deny-all permission handling and a deny-all `PreToolUse` hook.
 
-use super::{ChatProvider, DEFAULT_MODEL, TurnEvent, TurnRequest};
+use super::{ChatProvider, DEFAULT_MODEL, ToolCall, ToolExecutor, TurnEvent, TurnRequest};
 use async_trait::async_trait;
+use copilops_protocol::ExecutionMode;
 use copilops_protocol::{CopilotStatus, ModelInfo};
 use copilot_sdk::hooks::{HookEvent, HookOutput, PreToolUseOutput, SessionHooks};
 use copilot_sdk::session::Session;
-use copilot_sdk::{Client, ClientMode, CreateSessionOptions, ResumeSessionOptions, SessionId};
+use copilot_sdk::tool::ToolHandler;
+use copilot_sdk::{
+    AgentMode, Client, ClientMode, CreateSessionOptions, MessageOptions, ResumeSessionOptions,
+    SessionId,
+};
+use copilot_sdk::{SystemMessageConfig, Tool, ToolInvocation, ToolResult, ToolResultExpanded};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -65,19 +71,29 @@ pub struct CopilotProvider {
     cached_status: Mutex<Option<CopilotStatus>>,
 }
 
-/// Denies every tool call: no tool may run before the CopilOps harness authorizes it.
-struct DenyAllTools;
+/// Lets through only the CopilOps tools of this session (whose handlers send
+/// every call to the runtime's tool authority) and denies everything else,
+/// including all of the CLI's built-in tools.
+struct ToolGate {
+    allowed: Vec<String>,
+}
 
 #[async_trait]
-impl SessionHooks for DenyAllTools {
+impl SessionHooks for ToolGate {
     async fn on_hook(&self, event: HookEvent) -> HookOutput {
         match event {
             HookEvent::PreToolUse { input, .. } => {
-                tracing::warn!(tool = %input.tool_name, "denied tool use: tools are disabled until the harness lands");
+                if self.allowed.contains(&input.tool_name) {
+                    return HookOutput::PreToolUse(PreToolUseOutput {
+                        permission_decision: Some("allow".to_string()),
+                        ..Default::default()
+                    });
+                }
+                tracing::warn!(tool = %input.tool_name, "denied tool outside the CopilOps tool set");
                 HookOutput::PreToolUse(PreToolUseOutput {
                     permission_decision: Some("deny".to_string()),
                     permission_decision_reason: Some(
-                        "CopilOps Desktop does not allow tool use yet.".to_string(),
+                        "This tool is not available in CopilOps Desktop.".to_string(),
                     ),
                     ..Default::default()
                 })
@@ -85,6 +101,56 @@ impl SessionHooks for DenyAllTools {
             _ => HookOutput::None,
         }
     }
+}
+
+/// Forwards an SDK tool call to the runtime's tool authority.
+struct ToolBridge {
+    executor: Arc<dyn ToolExecutor>,
+    conversation_id: String,
+}
+
+#[async_trait]
+impl ToolHandler for ToolBridge {
+    async fn call(&self, invocation: ToolInvocation) -> Result<ToolResult, copilot_sdk::Error> {
+        let output = self
+            .executor
+            .execute(ToolCall {
+                conversation_id: self.conversation_id.clone(),
+                call_id: invocation.tool_call_id.clone(),
+                name: invocation.tool_name.clone(),
+                arguments: invocation.arguments.clone(),
+            })
+            .await;
+        Ok(if output.ok {
+            ToolResult::Text(output.text)
+        } else {
+            ToolResult::Expanded(ToolResultExpanded::new(output.text, "failure"))
+        })
+    }
+}
+
+/// The SDK tool definitions and allowlist for a turn (empty for Work).
+fn session_tools(request: &TurnRequest) -> (Vec<Tool>, Vec<String>) {
+    let Some(executor) = &request.tools else {
+        return (Vec::new(), Vec::new());
+    };
+    let tools: Vec<Tool> = executor
+        .specs()
+        .into_iter()
+        .map(|spec| {
+            Tool::new(spec.name)
+                .with_description(spec.description)
+                .with_parameters(spec.parameters)
+                // The CLI must not ask for permission: the runtime authorizes the call.
+                .with_skip_permission(true)
+                .with_handler(Arc::new(ToolBridge {
+                    executor: Arc::clone(executor),
+                    conversation_id: request.conversation_id.clone(),
+                }))
+        })
+        .collect();
+    let names = tools.iter().map(|t| t.name.clone()).collect();
+    (tools, names)
 }
 
 fn command(program: &Path) -> Command {
@@ -121,7 +187,7 @@ async fn verify_cli(path: &Path) -> Result<String, String> {
             path.display()
         ));
     }
-    let output = command(Path::new("powershell"))
+    let output = crate::system::powershell()
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -291,13 +357,26 @@ impl CopilotProvider {
     }
 
     fn session_options(request: &TurnRequest) -> CreateSessionOptions {
-        CreateSessionOptions::default()
+        let (tools, names) = session_tools(request);
+        let mut options = CreateSessionOptions::default()
             .with_model(request.model.clone())
             .with_working_directory(request.working_directory.clone())
             .with_permissions(|group| group.deny_all_permissions())
-            .with_tools(|group| group.with_available_tools(Vec::<String>::new()))
-            .with_hooks(|group| group.with_handlers(Arc::new(DenyAllTools)))
-            .with_events(|group| group.with_streaming(true))
+            .with_tools(|group| {
+                group
+                    .with_definitions(tools)
+                    .with_available_tools(names.clone())
+            })
+            .with_hooks(|group| group.with_handlers(Arc::new(ToolGate { allowed: names })))
+            .with_events(|group| group.with_streaming(true));
+        if let Some(text) = &request.instructions {
+            options = options.with_system_message(
+                SystemMessageConfig::new()
+                    .with_mode("append")
+                    .with_content(text.clone()),
+            );
+        }
+        options
     }
 
     /// Reuses the live session, resumes a stored one, or creates a new one.
@@ -321,13 +400,25 @@ impl CopilotProvider {
         let mut created = false;
         let session = match &request.provider_session_id {
             Some(id) => {
-                let resume = ResumeSessionOptions::new(SessionId::new(id.clone()))
+                let (tools, names) = session_tools(request);
+                let mut resume = ResumeSessionOptions::new(SessionId::new(id.clone()))
                     .with_model(request.model.clone())
                     .with_working_directory(request.working_directory.clone())
                     .with_permissions(|group| group.deny_all_permissions())
-                    .with_tools(|group| group.with_available_tools(Vec::<String>::new()))
-                    .with_hooks(|group| group.with_handlers(Arc::new(DenyAllTools)))
+                    .with_tools(|group| {
+                        group
+                            .with_definitions(tools)
+                            .with_available_tools(names.clone())
+                    })
+                    .with_hooks(|group| group.with_handlers(Arc::new(ToolGate { allowed: names })))
                     .with_events(|group| group.with_streaming(true));
+                if let Some(text) = &request.instructions {
+                    resume = resume.with_system_message(
+                        SystemMessageConfig::new()
+                            .with_mode("append")
+                            .with_content(text.clone()),
+                    );
+                }
                 match client.resume_session(resume).await {
                     Ok(session) => session,
                     Err(e) => {
@@ -422,8 +513,12 @@ impl ChatProvider for CopilotProvider {
         let client = self.client().await?;
         let (session, created) = self.session_for(&client, &request).await?;
         let mut events = session.subscribe();
+        let agent_mode = match request.execution_mode {
+            ExecutionMode::Ask => AgentMode::Interactive,
+            ExecutionMode::Plan => AgentMode::Plan,
+        };
         session
-            .send(request.prompt.as_str())
+            .send(MessageOptions::new(request.prompt.as_str()).with_agent_mode(agent_mode))
             .await
             .map_err(|e| format!("Could not send the message to Copilot: {e}"))?;
         let (tx, rx) = mpsc::channel(256);

@@ -1,5 +1,6 @@
 //! SQLite persistence. The runtime is the only process that opens the database.
 
+pub mod agent_work;
 pub mod conversations;
 pub mod events;
 pub mod projects;
@@ -27,6 +28,16 @@ const MIGRATIONS: &[Migration] = &[
         version: 2,
         name: "conversation_provider",
         sql: include_str!("../../migrations/0002_conversation_provider.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "workspace",
+        sql: include_str!("../../migrations/0003_workspace.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "agent_tools",
+        sql: include_str!("../../migrations/0004_agent_tools.sql"),
     },
 ];
 

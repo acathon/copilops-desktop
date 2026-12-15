@@ -2,13 +2,38 @@
 //! It echoes the prompt word by word. Prompts containing `[fail]` fail, and
 //! prompts containing `[slow]` stream slowly so cancellation can be exercised.
 
-use super::{ChatProvider, DEFAULT_MODEL, TurnEvent, TurnRequest};
+use super::{ChatProvider, DEFAULT_MODEL, ToolCall, TurnEvent, TurnRequest};
 use async_trait::async_trait;
+use copilops_protocol::ExecutionMode;
 use copilops_protocol::{CopilotStatus, ModelInfo};
+use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
+
+/// `[tool NAME {json}]` directives in a prompt: the fake agent calls these
+/// tools through the runtime, so tests exercise the real tool path.
+pub fn tool_directives(prompt: &str) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    let mut rest = prompt;
+    while let Some(start) = rest.find("[tool ") {
+        let after = &rest[start + 6..];
+        let Some(space) = after.find(' ') else { break };
+        let name = after[..space].to_string();
+        let json = &after[space + 1..];
+        let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+        match stream.next() {
+            Some(Ok(value)) => {
+                let used = stream.byte_offset();
+                found.push((name, value));
+                rest = &json[used..];
+            }
+            _ => rest = json,
+        }
+    }
+    found
+}
 
 #[derive(Default)]
 pub struct FakeProvider {
@@ -78,7 +103,28 @@ impl ChatProvider for FakeProvider {
             } else {
                 15
             };
-            let reply = format!("You said: {}", request.prompt.trim());
+            let mode = match request.execution_mode {
+                ExecutionMode::Plan => "[plan] ",
+                ExecutionMode::Ask => "",
+            };
+            let mut reply = format!("{mode}You said: {}", request.prompt.trim());
+            if let Some(executor) = &request.tools {
+                for (name, arguments) in tool_directives(&request.prompt) {
+                    let output = executor
+                        .execute(ToolCall {
+                            conversation_id: request.conversation_id.clone(),
+                            call_id: format!("fake-{name}"),
+                            name: name.clone(),
+                            arguments,
+                        })
+                        .await;
+                    let text: String = output.text.chars().take(400).collect();
+                    reply.push_str(&format!(
+                        "\n\n[{name}] {}: {text}",
+                        if output.ok { "ok" } else { "failed" }
+                    ));
+                }
+            }
             let mut sent = String::new();
             for word in reply.split_inclusive(' ') {
                 tokio::time::sleep(Duration::from_millis(delay)).await;

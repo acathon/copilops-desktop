@@ -3,24 +3,136 @@
 
 use crate::api::EventSink;
 use crate::error::{AppError, AppResult};
-use crate::persistence::{Database, conversations as repo, events, projects};
-use crate::provider::{ChatProvider, DEFAULT_MODEL, TurnEvent, TurnRequest};
+use crate::persistence::{Database, conversations as repo, events, projects, settings};
+use crate::provider::{ChatProvider, DEFAULT_MODEL, ToolExecutor, TurnEvent, TurnRequest};
 use crate::time::{new_id, now_rfc3339};
+use crate::tools::{self, ToolService};
 use crate::validation;
 use copilops_protocol::{
-    Conversation, ConversationCreateRequest, ConversationGetResult, ConversationListResult,
-    EventEnvelope, Message, MessageAddedPayload, MessageDeltaPayload, MessageRole, MessageStatus,
-    SendMessageRequest, SendMessageResult, StreamingTurn, TurnFinishedPayload,
-    events as event_types,
+    Conversation, ConversationCreateRequest, ConversationGetResult, ConversationListRequest,
+    ConversationListResult, EventEnvelope, ExecutionMode, Message, MessageAddedPayload,
+    MessageDeltaPayload, MessageRole, MessageStatus, Project, SendMessageRequest,
+    SendMessageResult, SessionType, StreamingTurn, TurnFinishedPayload, events as event_types,
 };
 use serde_json::json;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub const DEFAULT_TITLE: &str = "New conversation";
+/// Per-project setting holding the user's instructions for the agent.
+pub const INSTRUCTIONS_KEY: &str = "project.instructions";
 pub const MAX_MESSAGE_CHARS: usize = 32_000;
 const MAX_TITLE_CHARS: usize = 80;
+/// Files attached to one message, and the size limit of each.
+pub const MAX_ATTACHMENTS: usize = 5;
+pub const MAX_ATTACHMENT_BYTES: u64 = 256 * 1024;
+const DEFAULT_LIST_LIMIT: u32 = 200;
+const MAX_LIST_LIMIT: u32 = 500;
+
+/// A project file read by the runtime for a message.
+#[derive(Debug, PartialEq, Eq)]
+struct AttachedFile {
+    /// Path relative to the project folder, with forward slashes.
+    relative: String,
+    text: String,
+}
+
+/// Reads the files the user attached. Every file must resolve (after following
+/// links) to a regular UTF-8 text file inside the project folder: the runtime,
+/// not the renderer or the model, decides what leaves the project.
+fn read_attachments(root: &Path, paths: &[String]) -> AppResult<Vec<AttachedFile>> {
+    if paths.len() > MAX_ATTACHMENTS {
+        return Err(AppError::validation(
+            "attachments",
+            format!("attach at most {MAX_ATTACHMENTS} files"),
+        ));
+    }
+    let root = std::fs::canonicalize(root).map_err(|_| {
+        AppError::conflict(
+            "project.repository_unavailable",
+            "The project folder can no longer be found",
+        )
+    })?;
+    let mut files: Vec<AttachedFile> = Vec::new();
+    for raw in paths {
+        let path = Path::new(raw);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| raw.clone());
+        if !path.is_absolute() {
+            return Err(AppError::validation(
+                "attachments",
+                "must be absolute paths",
+            ));
+        }
+        let canonical = std::fs::canonicalize(path)
+            .map_err(|_| AppError::validation("attachments", format!("{name} was not found")))?;
+        let relative = match canonical.strip_prefix(&root) {
+            Ok(relative) if !relative.as_os_str().is_empty() => {
+                relative.to_string_lossy().replace('\\', "/")
+            }
+            _ => {
+                return Err(AppError::validation(
+                    "attachments",
+                    format!("{name} is not inside the project folder"),
+                ));
+            }
+        };
+        let metadata = std::fs::metadata(&canonical)
+            .map_err(|_| AppError::validation("attachments", format!("{name} was not found")))?;
+        if !metadata.is_file() {
+            return Err(AppError::validation(
+                "attachments",
+                format!("{name} is not a file"),
+            ));
+        }
+        if metadata.len() > MAX_ATTACHMENT_BYTES {
+            return Err(AppError::validation(
+                "attachments",
+                format!("{name} is larger than {} KB", MAX_ATTACHMENT_BYTES / 1024),
+            ));
+        }
+        let bytes = std::fs::read(&canonical).map_err(|_| {
+            AppError::validation("attachments", format!("{name} could not be read"))
+        })?;
+        let text = String::from_utf8(bytes)
+            .ok()
+            .filter(|t| !t.contains('\0'))
+            .ok_or_else(|| {
+                AppError::validation("attachments", format!("{name} is not a text file"))
+            })?;
+        if !files.iter().any(|f| f.relative == relative) {
+            files.push(AttachedFile { relative, text });
+        }
+    }
+    Ok(files)
+}
+
+/// The prompt sent to the provider: the user's words, then each attached file in
+/// a fence longer than any backtick run inside it.
+fn compose_prompt(content: &str, files: &[AttachedFile]) -> String {
+    if files.is_empty() {
+        return content.to_string();
+    }
+    let mut prompt = format!("{content}\n\nAttached project files:\n");
+    for file in files {
+        let longest = file
+            .text
+            .split(|c| c != '`')
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        let fence = "`".repeat(longest.max(2) + 1);
+        prompt.push_str(&format!(
+            "\n{}:\n{fence}\n{}\n{fence}\n",
+            file.relative,
+            file.text.trim_end()
+        ));
+    }
+    prompt
+}
 
 struct ActiveTurn {
     turn_id: String,
@@ -33,6 +145,10 @@ pub struct ConversationService {
     provider: Arc<dyn ChatProvider>,
     sink: EventSink,
     active: Arc<Mutex<HashMap<String, ActiveTurn>>>,
+    /// Empty CopilOps-owned folder used as the working directory of Work
+    /// conversations, which have no project.
+    work_dir: PathBuf,
+    tools: ToolService,
 }
 
 fn title_from(content: &str) -> String {
@@ -65,13 +181,40 @@ fn validate_model(model: &str) -> AppResult<()> {
 }
 
 impl ConversationService {
-    pub fn new(db: Database, provider: Arc<dyn ChatProvider>, sink: EventSink) -> Self {
+    pub fn new(
+        db: Database,
+        provider: Arc<dyn ChatProvider>,
+        sink: EventSink,
+        work_dir: PathBuf,
+        tools: ToolService,
+    ) -> Self {
         Self {
             db,
             provider,
             sink,
             active: Arc::new(Mutex::new(HashMap::new())),
+            work_dir,
+            tools,
         }
+    }
+
+    async fn project(&self, project_id: &str) -> AppResult<Project> {
+        validation::uuid("project_id", project_id)?;
+        let id = project_id.to_string();
+        self.db
+            .call(move |conn| projects::get(conn, &id))
+            .await?
+            .ok_or_else(|| AppError::not_found("project.not_found", "Project not found"))
+    }
+
+    async fn user_instructions(&self, project_id: &str) -> Option<String> {
+        let id = project_id.to_string();
+        self.db
+            .call(move |conn| settings::get(conn, &id, INSTRUCTIONS_KEY))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|v| v.as_str().map(str::to_string))
     }
 
     async fn project_dir(&self, project_id: &str) -> AppResult<PathBuf> {
@@ -98,7 +241,13 @@ impl ConversationService {
         &self,
         request: ConversationCreateRequest,
     ) -> AppResult<(Conversation, EventEnvelope)> {
-        self.project_dir(&request.project_id).await?;
+        let session_type = match &request.project_id {
+            Some(project_id) => {
+                self.project_dir(project_id).await?;
+                SessionType::Code
+            }
+            None => SessionType::Work,
+        };
         let title = match request.title.as_deref().map(str::trim) {
             Some(t) if !t.is_empty() => title_from(t),
             _ => DEFAULT_TITLE.to_string(),
@@ -106,9 +255,9 @@ impl ConversationService {
         let now = now_rfc3339();
         let conversation = Conversation {
             id: new_id(),
-            project_id: Some(request.project_id.clone()),
+            project_id: request.project_id.clone(),
             title,
-            session_type: "code".into(),
+            session_type,
             model: None,
             created_at: now.clone(),
             updated_at: now,
@@ -133,12 +282,27 @@ impl ConversationService {
         Ok((conversation, event))
     }
 
-    pub async fn list(&self, project_id: &str) -> AppResult<ConversationListResult> {
-        self.project_dir(project_id).await?;
-        let id = project_id.to_string();
+    pub async fn list(
+        &self,
+        request: ConversationListRequest,
+    ) -> AppResult<ConversationListResult> {
+        if let Some(project_id) = &request.project_id {
+            self.project_dir(project_id).await?;
+        }
+        let limit = request
+            .limit
+            .unwrap_or(DEFAULT_LIST_LIMIT)
+            .clamp(1, MAX_LIST_LIMIT);
         let conversations = self
             .db
-            .call(move |conn| repo::list_for_project(conn, &id))
+            .call(move |conn| {
+                repo::list(
+                    conn,
+                    request.project_id.as_deref(),
+                    request.session_type,
+                    limit,
+                )
+            })
             .await?;
         Ok(ConversationListResult { conversations })
     }
@@ -155,6 +319,7 @@ impl ConversationService {
             .map(|t| StreamingTurn {
                 turn_id: t.turn_id.clone(),
                 content: t.content.clone(),
+                activity: self.tools.activity_of(conversation_id),
             });
         Ok(ConversationGetResult {
             conversation,
@@ -178,16 +343,42 @@ impl ConversationService {
             ));
         }
         let conversation = self.conversation(&request.conversation_id).await?;
-        let project_id = conversation.project_id.clone().ok_or_else(|| {
-            AppError::validation("conversation_id", "conversation has no project")
-        })?;
-        let working_directory = self.project_dir(&project_id).await?;
-        if !working_directory.is_dir() {
-            return Err(AppError::conflict(
-                "project.repository_unavailable",
-                "The project folder can no longer be found",
+        let project_id = conversation.project_id.clone();
+        let project = match &project_id {
+            Some(id) => Some(self.project(id).await?),
+            None => None,
+        };
+        let working_directory = match &project {
+            Some(project) => {
+                let dir = PathBuf::from(&project.repository_path);
+                if !dir.is_dir() {
+                    return Err(AppError::conflict(
+                        "project.repository_unavailable",
+                        "The project folder can no longer be found",
+                    ));
+                }
+                dir
+            }
+            None => {
+                std::fs::create_dir_all(&self.work_dir)
+                    .map_err(|e| AppError::internal("create work directory", e))?;
+                self.work_dir.clone()
+            }
+        };
+        let attached = if request.attachments.is_empty() {
+            Vec::new()
+        } else if project_id.is_none() {
+            return Err(AppError::validation(
+                "attachments",
+                "files can only be attached in a Code conversation",
             ));
-        }
+        } else {
+            let (root, paths) = (working_directory.clone(), request.attachments.clone());
+            tokio::task::spawn_blocking(move || read_attachments(&root, &paths))
+                .await
+                .map_err(|e| AppError::internal("read attachments", e))??
+        };
+        let execution_mode = request.execution_mode.unwrap_or(ExecutionMode::Ask);
         let model = request
             .model
             .clone()
@@ -215,6 +406,33 @@ impl ConversationService {
                 },
             );
         }
+        let (tools, instructions): (Option<Arc<dyn ToolExecutor>>, Option<String>) = match &project
+        {
+            Some(project) => {
+                if let Err(e) = self
+                    .tools
+                    .begin_turn(
+                        &project.id,
+                        &conversation.id,
+                        &turn_id,
+                        &working_directory,
+                        self.provider.name(),
+                    )
+                    .await
+                {
+                    if let Ok(mut active) = self.active.lock() {
+                        active.remove(&conversation.id);
+                    }
+                    return Err(e);
+                }
+                let user = self.user_instructions(&project.id).await;
+                (
+                    Some(Arc::new(self.tools.clone())),
+                    Some(tools::code_instructions(&project.name, user.as_deref())),
+                )
+            }
+            None => (None, None),
+        };
 
         let now = now_rfc3339();
         let title = if conversation.title == DEFAULT_TITLE {
@@ -231,6 +449,9 @@ impl ConversationService {
             status: MessageStatus::Complete,
             error: None,
             model: Some(model.clone()),
+            attachments: attached.iter().map(|f| f.relative.clone()).collect(),
+            execution_mode: Some(execution_mode),
+            activity: Vec::new(),
             created_at: now.clone(),
         };
         let mut updated = conversation.clone();
@@ -270,6 +491,11 @@ impl ConversationService {
                 if let Ok(mut active) = self.active.lock() {
                     active.remove(&conversation.id);
                 }
+                if project.is_some() {
+                    self.tools
+                        .end_turn(&conversation.id, MessageStatus::Failed, Some(&e.message))
+                        .await;
+                }
                 return Err(e);
             }
         };
@@ -277,7 +503,7 @@ impl ConversationService {
 
         let started = events::ephemeral(
             event_types::CONVERSATION_TURN_STARTED,
-            Some(&project_id),
+            project_id.as_deref(),
             json!({ "conversation_id": conversation.id, "turn_id": turn_id, "model": model }),
         );
         let provider_session_id = {
@@ -292,7 +518,10 @@ impl ConversationService {
             provider_session_id,
             working_directory,
             model: model.clone(),
-            prompt: content,
+            execution_mode,
+            prompt: compose_prompt(&content, &attached),
+            tools,
+            instructions,
         };
         let service = self.clone();
         let turn = turn_id.clone();
@@ -319,6 +548,7 @@ impl ConversationService {
             .contains_key(conversation_id);
         if in_progress {
             self.provider.cancel(conversation_id).await;
+            self.tools.cancel_pending(conversation_id).await;
         }
         Ok(())
     }
@@ -326,7 +556,7 @@ impl ConversationService {
     async fn run_turn(
         &self,
         conversation: Conversation,
-        project_id: String,
+        project_id: Option<String>,
         turn_id: String,
         model: String,
         request: TurnRequest,
@@ -366,7 +596,7 @@ impl ConversationService {
                             self.sink
                                 .emit(&events::ephemeral(
                                     event_types::CONVERSATION_MESSAGE_DELTA,
-                                    Some(&project_id),
+                                    project_id.as_deref(),
                                     serde_json::to_value(payload).unwrap_or_default(),
                                 ))
                                 .await;
@@ -401,6 +631,13 @@ impl ConversationService {
             }
         };
 
+        let activity = if project_id.is_some() {
+            self.tools
+                .end_turn(&conversation_id, status, error.as_deref())
+                .await
+        } else {
+            Vec::new()
+        };
         let now = now_rfc3339();
         let mut assistant = Message {
             id: new_id(),
@@ -411,6 +648,9 @@ impl ConversationService {
             status,
             error: error.clone(),
             model: Some(model),
+            attachments: Vec::new(),
+            execution_mode: None,
+            activity,
             created_at: now.clone(),
         };
         let mut updated = conversation;
@@ -461,7 +701,7 @@ impl ConversationService {
         self.sink
             .emit(&events::ephemeral(
                 event_types::CONVERSATION_TURN_FINISHED,
-                Some(&project_id),
+                project_id.as_deref(),
                 serde_json::to_value(finished).unwrap_or_default(),
             ))
             .await;
@@ -477,6 +717,45 @@ mod tests {
         assert_eq!(title_from("\n  Fix the parser\nmore"), "Fix the parser");
         let long = "x".repeat(200);
         assert_eq!(title_from(&long).chars().count(), MAX_TITLE_CHARS);
+    }
+
+    #[test]
+    fn prompts_fence_attached_files_safely() {
+        let files = vec![AttachedFile {
+            relative: "src/a.md".into(),
+            text: "before\n```rust\nfn x() {}\n```\n".into(),
+        }];
+        let prompt = compose_prompt("Review this", &files);
+        assert!(prompt.starts_with("Review this\n\nAttached project files:\n"));
+        assert!(prompt.contains("src/a.md:\n````\nbefore"));
+        assert!(prompt.trim_end().ends_with("````"));
+        assert_eq!(compose_prompt("Hi", &[]), "Hi");
+    }
+
+    #[test]
+    fn attachments_must_stay_inside_the_project() {
+        let base = std::env::temp_dir().join(format!("copilops-attach-{}", new_id()));
+        let project = base.join("project");
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        std::fs::write(project.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(project.join("blob.bin"), [0u8, 159, 146, 150]).unwrap();
+        std::fs::write(base.join("secret.txt"), "outside").unwrap();
+        let path = |p: &Path| p.to_string_lossy().into_owned();
+
+        let files =
+            read_attachments(&project, &[path(&project.join("src").join("main.rs"))]).unwrap();
+        assert_eq!(files[0].relative, "src/main.rs");
+        assert_eq!(files[0].text, "fn main() {}\n");
+
+        let escape = project.join("..").join("secret.txt");
+        assert!(read_attachments(&project, &[path(&escape)]).is_err());
+        assert!(read_attachments(&project, &[path(&base.join("secret.txt"))]).is_err());
+        assert!(read_attachments(&project, &[path(&project.join("blob.bin"))]).is_err());
+        assert!(read_attachments(&project, &[path(&project)]).is_err());
+        assert!(read_attachments(&project, &["src/main.rs".into()]).is_err());
+        let too_many = vec![path(&project.join("src").join("main.rs")); MAX_ATTACHMENTS + 1];
+        assert!(read_attachments(&project, &too_many).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

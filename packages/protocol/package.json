@@ -1,6 +1,6 @@
 {
   "name": "@copilops/protocol",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "CopilOps protocol types generated from crates/copilops-protocol",
   "type": "module",

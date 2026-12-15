@@ -56,12 +56,12 @@ Exit: real authenticated Copilot conversation works through the adapter.
 - Project registry.
 - Repository metadata.
 - Project instructions.
-- Work and Code sessions.
+- Work and Code sessions. *(Shell delivered on `milestone/phase-3-workspace-shell`: Work / Code modes, navigation pages, pinned projects, search, back / forward history, Plan mode and runtime-checked project-file attachments; see ADR-018.)*
 - Optional editor.
 - Terminal integration through runtime.
 - Git status and diff.
 
-Exit: user can complete a basic repository-aware coding task with reviewable changes.
+Exit: user can complete a basic repository-aware coding task with reviewable changes. **Met 2026-12-15** — see `PHASE3_REPORT.md`.
 
 ## Phase 4 — Orchestration
 - Supervisor planning.

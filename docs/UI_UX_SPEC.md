@@ -27,17 +27,27 @@ Three resizable regions:
 The right panel can collapse. The center area receives priority width.
 
 ## 3. Sidebar
-Navigation:
-- New conversation
-- Conversations
-- Projects
-- Tasks
-- Agents
-- Integrations
-- Skills
-- Settings
+Compact (default 248 px, 200–360 px, collapsible) and modelled on Claude Desktop / Mistral Vibe density: 32 px rows, 13.5 px labels, 17 px icons from one stroke icon family.
 
-Also show recent conversations and open project tabs. Make the active project obvious without using an oversized banner.
+From top to bottom:
+1. Window row: sidebar toggle, Back, Forward (Alt+←/→). When the sidebar is collapsed these move into the title bar.
+2. **Work | Code** mode switch (segmented control).
+3. Navigation: New (Ctrl+N), Search (Ctrl+K), Projects, Library, Agents, Tasks, Integrations, Skills.
+4. Pinned projects, Recents (Work chats, or the active project's conversations in Code), Recent projects (Code) with Add project. Sections collapse.
+5. Account row (plain text, not a button-looking control): GitHub login and Copilot status, opening a menu with sign-in, Integrations, Diagnostics and the theme; a theme toggle beside it.
+
+Work mode: general conversations without a project (research, documentation, planning). Code mode: project-aware conversations; open projects appear as tabs in the title bar and the active project is shown by its tab, not a banner.
+
+### 3.1 Home screen
+Shown for a new conversation in either mode: the CopilOps mark and a time-of-day greeting with the GitHub login, centred slightly above the middle; a large composer (text, "+" menu with Attach project files and Add project folder, send); below it the project picker (left) and the model and execution-mode pickers (right); then three quiet suggestions that fill the composer. When Copilot is not connected or its CLI is missing, a slim connection strip sits under the composer's top edge (no central sign-in card).
+
+### 3.2 Pages
+Projects (list, pin, add), Library (all conversations, All / Work / Code filter, title filter), Agents (available agents and their state, activity summary), Tasks (work in progress with Stop), Integrations (GitHub Copilot status, models, MCP servers), Skills. Pages show real runtime state only; where a capability does not exist yet the page says so plainly.
+
+### 3.3 Project panel and editor (Code mode)
+The right panel holds Files (lazy tree, `.gitignore` respected), Changes (branch, staged and unstaged files, diff), Terminal (the user's commands, output, exit code, Stop) and Project (instructions for the agent, repository instruction files). Opening a file splits the workspace into conversation and editor; Ctrl+S saves, unsaved text survives closing the editor within the session, and an approved agent edit reloads an unmodified file.
+
+Agent activity appears inside the reply as one quiet line per tool call. A proposed change shows as a card with its diff and Approve / Reject; the same card appears on the Tasks page.
 
 ## 4. Conversation workspace
 Required:

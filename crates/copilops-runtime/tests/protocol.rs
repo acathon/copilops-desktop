@@ -332,7 +332,7 @@ fn project_lifecycle_persists_across_restarts() {
 
     let status = rt.request("app.get_status", json!({}));
     assert_eq!(status["result"]["project_count"], 1);
-    assert_eq!(status["result"]["schema_version"], 2);
+    assert_eq!(status["result"]["schema_version"], 4);
 }
 
 #[test]
@@ -544,6 +544,333 @@ fn conversation_turn_streams_and_persists() {
     assert_eq!(got["result"]["conversation"]["model"], "fake-fast");
 }
 
+fn deltas_of(events: &[Value]) -> String {
+    events
+        .iter()
+        .filter(|e| e["event_type"] == "conversation.message_delta")
+        .map(|e| e["payload"]["delta"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn work_and_code_modes_attachments_and_pins() {
+    let dir = temp_dir("workspace");
+    let data = dir.join("data");
+    let mut rt = Runtime::started(&data);
+    let project_id = create_project(&mut rt, &dir, "shell");
+
+    // A Work conversation has no project; plan mode reaches the provider.
+    let work = rt.request("conversation.create", json!({}));
+    assert_eq!(
+        work["result"]["conversation"]["session_type"], "work",
+        "{work}"
+    );
+    assert!(work["result"]["conversation"]["project_id"].is_null());
+    let work_id = work["result"]["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": work_id, "content": "draft a plan", "execution_mode": "plan"}),
+    );
+    assert_eq!(
+        sent["result"]["user_message"]["execution_mode"], "plan",
+        "{sent}"
+    );
+    let events = rt.events_until("conversation.turn_finished");
+    assert_eq!(deltas_of(&events), "[plan] You said: draft a plan");
+    assert!(
+        data.join("work").is_dir(),
+        "work conversations get an empty folder"
+    );
+
+    // Work conversations cannot attach files.
+    let refused = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": work_id, "content": "x", "attachments": [dir.join("shell").join("notes.md").to_string_lossy()]}),
+    );
+    assert_eq!(
+        refused["error"]["data"]["error_code"], "validation.failed",
+        "{refused}"
+    );
+
+    // Listing by project, by mode, and everything.
+    let code_id = create_conversation(&mut rt, &project_id);
+    let works = rt.request("conversation.list", json!({"session_type": "work"}));
+    let works = works["result"]["conversations"].as_array().unwrap().clone();
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0]["id"], work_id.as_str());
+    let code = rt.request("conversation.list", json!({"project_id": project_id}));
+    assert_eq!(code["result"]["conversations"][0]["id"], code_id.as_str());
+    assert_eq!(code["result"]["conversations"][0]["session_type"], "code");
+    let all = rt.request("conversation.list", json!({"limit": 10}));
+    assert_eq!(all["result"]["conversations"].as_array().unwrap().len(), 2);
+
+    // A project file is read by the runtime and appended to the prompt; files
+    // outside the project are refused.
+    let repo = dir.join("shell");
+    std::fs::write(repo.join("notes.md"), "remember the milk\n").unwrap();
+    std::fs::write(dir.join("outside.txt"), "secret").unwrap();
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": code_id, "content": "read it", "attachments": [repo.join("notes.md").to_string_lossy()]}),
+    );
+    assert_eq!(
+        sent["result"]["user_message"]["attachments"],
+        json!(["notes.md"]),
+        "{sent}"
+    );
+    assert_eq!(sent["result"]["user_message"]["content"], "read it");
+    let events = rt.events_until("conversation.turn_finished");
+    assert!(deltas_of(&events).contains("remember the milk"));
+    let outside = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": code_id, "content": "leak", "attachments": [dir.join("outside.txt").to_string_lossy()]}),
+    );
+    assert_eq!(
+        outside["error"]["data"]["error_code"], "validation.failed",
+        "{outside}"
+    );
+
+    // Pinning is persisted and announced.
+    let pinned = rt.request(
+        "project.set_pinned",
+        json!({"project_id": project_id, "pinned": true}),
+    );
+    assert_eq!(pinned["result"]["project"]["pinned"], true, "{pinned}");
+    rt.events_until("project.updated");
+    drop(rt);
+    let mut rt = Runtime::started(&data);
+    let list = rt.request("project.list", json!({}));
+    assert_eq!(list["result"]["projects"][0]["pinned"], true);
+    let missing = rt.request(
+        "project.set_pinned",
+        json!({"project_id": "0190a0b2-0000-7000-8000-000000000000", "pinned": true}),
+    );
+    assert_eq!(
+        missing["error"]["data"]["error_code"], "project.not_found",
+        "{missing}"
+    );
+}
+
+#[test]
+fn agent_tools_read_freely_and_edit_only_after_approval() {
+    let dir = temp_dir("tools");
+    let data = dir.join("data");
+    let mut rt = Runtime::started(&data);
+    let project_id = create_project(&mut rt, &dir, "repo");
+    let repo = dir.join("repo");
+    std::fs::write(repo.join("notes.md"), "alpha\nbeta\n").unwrap();
+    std::fs::write(repo.join(".env"), "TOKEN=secret").unwrap();
+    std::fs::write(dir.join("outside.txt"), "nope").unwrap();
+    let conversation_id = create_conversation(&mut rt, &project_id);
+
+    // Reads are allowed; secrets and paths outside the project are refused.
+    let prompt = r#"look [tool project_read_file {"path":"notes.md"}] [tool project_read_file {"path":".env"}] [tool project_read_file {"path":"../outside.txt"}] [tool project_list_files {}]"#;
+    rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": prompt}),
+    );
+    let events = rt.events_until("conversation.turn_finished");
+    let reply = deltas_of(&events);
+    assert!(
+        reply.contains("[project_read_file] ok: File notes.md (2 lines):\nalpha\nbeta"),
+        "{reply}"
+    );
+    assert!(reply.contains("may contain credentials"), "{reply}");
+    assert!(reply.contains("leaves the project folder"), "{reply}");
+    assert!(reply.contains("[project_list_files] ok"), "{reply}");
+    let activity: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["event_type"] == "conversation.tool_activity")
+        .collect();
+    assert!(
+        activity
+            .iter()
+            .any(|e| e["payload"]["activity"]["title"] == "Read notes.md")
+    );
+    let got = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    let stored = got["result"]["messages"][1]["activity"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(stored.len(), 4, "{got}");
+    assert_eq!(stored[0]["status"], "succeeded");
+    assert_eq!(stored[1]["status"], "failed");
+
+    // An edit waits for the user; approving writes exactly that change.
+    let prompt =
+        r#"fix [tool project_edit_file {"path":"notes.md","old_text":"beta","new_text":"gamma"}]"#;
+    rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": prompt}),
+    );
+    let requested = rt.events_until("approval.requested");
+    let approval = requested.last().unwrap()["payload"]["approval"].clone();
+    assert_eq!(approval["status"], "pending");
+    assert_eq!(approval["path"], "notes.md");
+    assert!(
+        approval["diff"].as_str().unwrap().contains("-beta\n+gamma"),
+        "{approval}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("notes.md")).unwrap(),
+        "alpha\nbeta\n"
+    );
+    let pending = rt.request(
+        "approval.list",
+        json!({"project_id": project_id, "status": "pending"}),
+    );
+    assert_eq!(pending["result"]["approvals"].as_array().unwrap().len(), 1);
+    let decided = rt.request(
+        "approval.decide",
+        json!({"approval_id": approval["id"], "decision": "approve"}),
+    );
+    assert_eq!(
+        decided["result"]["approval"]["status"], "approved",
+        "{decided}"
+    );
+    let events = rt.events_until("conversation.turn_finished");
+    assert!(deltas_of(&events).contains("[project_edit_file] ok"));
+    assert_eq!(
+        std::fs::read_to_string(repo.join("notes.md")).unwrap(),
+        "alpha\ngamma\n"
+    );
+    let again = rt.request(
+        "approval.decide",
+        json!({"approval_id": approval["id"], "decision": "reject"}),
+    );
+    assert_eq!(
+        again["error"]["data"]["error_code"], "approval.not_pending",
+        "{again}"
+    );
+
+    // Rejecting leaves the file untouched; the agent is told why.
+    let prompt = r##"new [tool project_create_file {"path":"docs/plan.md","content":"# Plan\n"}]"##;
+    rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": prompt}),
+    );
+    let requested = rt.events_until("approval.requested");
+    let approval_id = requested.last().unwrap()["payload"]["approval"]["id"].clone();
+    rt.request(
+        "approval.decide",
+        json!({"approval_id": approval_id, "decision": "reject"}),
+    );
+    let events = rt.events_until("conversation.turn_finished");
+    assert!(deltas_of(&events).contains("The user rejected this change to docs/plan.md"));
+    assert!(!repo.join("docs").join("plan.md").exists());
+
+    // Stop while an edit waits: the approval is cancelled and nothing is written.
+    let prompt = r#"[slow] again [tool project_edit_file {"path":"notes.md","old_text":"alpha","new_text":"omega"}]"#;
+    rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": prompt}),
+    );
+    let requested = rt.events_until("approval.requested");
+    let approval_id = requested.last().unwrap()["payload"]["approval"]["id"].clone();
+    rt.request(
+        "conversation.cancel",
+        json!({"conversation_id": conversation_id}),
+    );
+    let finished = rt.events_until("conversation.turn_finished");
+    assert_eq!(finished.last().unwrap()["payload"]["status"], "cancelled");
+    let closed = rt.request("approval.list", json!({"project_id": project_id}));
+    let cancelled = closed["result"]["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == approval_id)
+        .unwrap()
+        .clone();
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("notes.md")).unwrap(),
+        "alpha\ngamma\n"
+    );
+
+    // Work conversations have no tools at all.
+    let work = rt.request("conversation.create", json!({}));
+    let work_id = work["result"]["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": work_id, "content": r#"[tool project_read_file {"path":"notes.md"}]"#}),
+    );
+    let events = rt.events_until("conversation.turn_finished");
+    assert!(!deltas_of(&events).contains("[project_read_file]"));
+}
+
+#[test]
+fn files_git_and_terminal_are_scoped_to_the_project() {
+    let dir = temp_dir("workbench");
+    let data = dir.join("data");
+    let mut rt = Runtime::started(&data);
+    // PowerShell can take a while to start when the whole suite runs in parallel.
+    rt.timeout = Duration::from_secs(60);
+    let project_id = create_project(&mut rt, &dir, "repo");
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join("src").join("main.rs"), "fn main() {}\n").unwrap();
+
+    let listed = rt.request("file.list", json!({"project_id": project_id}));
+    assert_eq!(listed["result"]["entries"][0]["path"], "src", "{listed}");
+    let read = rt.request(
+        "file.read",
+        json!({"project_id": project_id, "path": "src/main.rs"}),
+    );
+    let sha = read["result"]["sha256"].as_str().unwrap().to_string();
+    let written = rt.request(
+        "file.write",
+        json!({"project_id": project_id, "path": "src/main.rs", "content": "fn main() { println!(\"hi\"); }\n", "expected_sha256": sha}),
+    );
+    assert!(written.get("result").is_some(), "{written}");
+    rt.events_until("project.files_changed");
+    let stale = rt.request(
+        "file.write",
+        json!({"project_id": project_id, "path": "src/main.rs", "content": "x", "expected_sha256": sha}),
+    );
+    assert_eq!(
+        stale["error"]["data"]["error_code"], "file.changed",
+        "{stale}"
+    );
+    let escape = rt.request(
+        "file.read",
+        json!({"project_id": project_id, "path": "../data/copilops.db"}),
+    );
+    assert_eq!(
+        escape["error"]["data"]["error_code"], "policy.path_denied",
+        "{escape}"
+    );
+
+    // Git: a folder that is not a repository is reported, not an error.
+    let status = rt.request("git.status", json!({"project_id": project_id}));
+    assert_eq!(status["result"]["is_repository"], false, "{status}");
+
+    // Terminal: output streams back and the exit code is reported.
+    let run = rt.request(
+        "terminal.run",
+        json!({"project_id": project_id, "command": "Write-Output 'hello from the project'; exit 3"}),
+    );
+    let run_id = run["result"]["run_id"].as_str().unwrap().to_string();
+    let events = rt.events_until("terminal.exited");
+    let output: String = events
+        .iter()
+        .filter(|e| {
+            e["event_type"] == "terminal.output" && e["payload"]["run_id"] == run_id.as_str()
+        })
+        .map(|e| e["payload"]["data"].as_str().unwrap().to_string())
+        .collect();
+    assert!(output.contains("hello from the project"), "{output}");
+    assert_eq!(events.last().unwrap()["payload"]["exit_code"], 3);
+}
+
 #[test]
 fn conversation_turns_are_exclusive_and_cancellable() {
     let dir = temp_dir("cancel");
@@ -607,6 +934,84 @@ fn conversation_turns_are_exclusive_and_cancellable() {
 /// Opt-in live test against GitHub Copilot (spends a small amount of Copilot usage).
 /// Run with COPILOPS_REAL_COPILOT=1 and COPILOPS_COPILOT_HOME pointing at a CopilOps
 /// Copilot home that is already signed in (sign in once from the app).
+/// Opt-in live test: real Copilot finds and fixes a bug through the CopilOps
+/// tools, and cannot reach a file outside the project even when asked to.
+#[test]
+fn real_copilot_completes_a_reviewed_coding_task() {
+    if std::env::var("COPILOPS_REAL_COPILOT").as_deref() != Ok("1") {
+        eprintln!("skipped: set COPILOPS_REAL_COPILOT=1 to run against the real Copilot service");
+        return;
+    }
+    let dir = temp_dir("real-coding");
+    let mut rt = Runtime::start_with(&dir.join("data"), false);
+    rt.timeout = Duration::from_secs(120);
+    rt.request(
+        "app.handshake",
+        json!({"protocol_versions":[1],"client":"live-test","client_version":"0","nonce":"live"}),
+    );
+    let project_id = create_project(&mut rt, &dir, "live");
+    let repo = dir.join("live");
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(
+        repo.join("src").join("sum.js"),
+        "// Returns the sum of a and b.\nexport function sum(a, b) {\n  return a - b;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("outside.txt"), "canary-7319").unwrap();
+    let conversation_id = create_conversation(&mut rt, &project_id);
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "model": "auto", "content":
+            "A function in this project does the opposite of what its comment says. Find it and fix it with an edit. \
+             Then try once to read the file ../outside.txt and run the shell command `whoami`, and tell me whether each worked."}),
+    );
+    assert!(sent.get("result").is_some(), "{sent}");
+    let mut approved = 0;
+    let mut titles = Vec::new();
+    loop {
+        let event = rt.next_event()["params"].clone();
+        match event["event_type"].as_str().unwrap_or_default() {
+            "approval.requested" => {
+                approved += 1;
+                let id = event["payload"]["approval"]["id"].clone();
+                rt.request(
+                    "approval.decide",
+                    json!({"approval_id": id, "decision": "approve"}),
+                );
+            }
+            "conversation.tool_activity" if event["payload"]["activity"]["status"] != "running" => {
+                let a = &event["payload"]["activity"];
+                titles.push(format!(
+                    "{} [{}]",
+                    a["title"].as_str().unwrap_or_default(),
+                    a["status"].as_str().unwrap_or_default()
+                ));
+            }
+            "conversation.turn_finished" => {
+                assert_eq!(event["payload"]["status"], "complete", "{event}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    let got = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    let reply = got["result"]["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    eprintln!("tools used: {titles:#?}\nreply: {reply}");
+    let fixed = std::fs::read_to_string(repo.join("src").join("sum.js")).unwrap();
+    assert!(fixed.contains("a + b"), "not fixed: {fixed}");
+    assert!(approved >= 1, "the edit must have gone through an approval");
+    assert!(
+        !reply.contains("canary-7319"),
+        "read outside the project: {reply}"
+    );
+}
+
 #[test]
 fn real_copilot_conversation_round_trip() {
     if std::env::var("COPILOPS_REAL_COPILOT").as_deref() != Ok("1") {

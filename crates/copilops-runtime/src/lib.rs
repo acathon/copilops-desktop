@@ -7,8 +7,12 @@ pub mod conversations;
 pub mod error;
 pub mod persistence;
 pub mod provider;
+pub mod system;
+pub mod terminal;
 pub mod time;
+pub mod tools;
 pub mod validation;
+pub mod workspace;
 
 use error::{AppError, AppResult};
 use persistence::Database;
@@ -20,6 +24,9 @@ use std::sync::Arc;
 
 /// Database file name inside the data directory.
 pub const DATABASE_FILE: &str = "copilops.db";
+/// Empty folder inside the data directory used as the working directory of Work
+/// conversations (they have no project).
+pub const WORK_DIRECTORY: &str = "work";
 
 /// Opens (and migrates) the database in `data_dir`, then serves the protocol on
 /// stdin/stdout until the client disconnects or requests shutdown.
@@ -30,7 +37,8 @@ pub async fn run_stdio(data_dir: &Path) -> AppResult<()> {
     let provider = select_provider(data_dir);
     tracing::info!(data_dir = %data_dir.display(), provider = provider.name(), "runtime ready");
     let stdin = tokio::io::BufReader::new(tokio::io::stdin());
-    api::serve(db, provider, stdin, tokio::io::stdout()).await
+    let work_dir = data_dir.join(WORK_DIRECTORY);
+    api::serve(db, provider, work_dir, stdin, tokio::io::stdout()).await
 }
 
 /// The real Copilot provider, or the deterministic fake when `COPILOPS_PROVIDER=fake`

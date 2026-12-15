@@ -2,13 +2,23 @@ import type { Project } from '@copilops/protocol';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { CopilopsBridge, ShellMessage } from '../../src/shared/bridge';
 import { CONTEXT_BOUNDS, normalizeLayout, restoreTabs, SIDEBAR_BOUNDS } from '../../src/renderer/state/layout';
-import { createStore, LAYOUT_KEY, PERSIST_DELAY_MS, TABS_KEY } from '../../src/renderer/state/store';
+import {
+  conversationsOfProject,
+  createStore,
+  currentConversationId,
+  drafts,
+  LAYOUT_KEY,
+  MODE_KEY,
+  PERSIST_DELAY_MS,
+  TABS_KEY,
+} from '../../src/renderer/state/store';
 
 const project = (id: string, name = id): Project => ({
   id,
   name,
   repository_path: `C:\\src\\${name}`,
   status: 'active',
+  pinned: false,
   created_at: '2026-12-14T10:00:00.000Z',
   updated_at: '2026-12-14T10:00:00.000Z',
 });
@@ -18,8 +28,9 @@ interface Call {
   payload: unknown;
 }
 
-function fakeBridge(initial: { projects: Project[]; settings?: Record<string, unknown> }) {
+function fakeBridge(initial: { projects: Project[]; settings?: Record<string, unknown>; failSend?: boolean }) {
   const calls: Call[] = [];
+  let created = 0;
   let listener: ((message: ShellMessage) => void) | undefined;
   let projects = [...initial.projects];
   const settings = new Map(Object.entries(initial.settings ?? {}));
@@ -51,15 +62,20 @@ function fakeBridge(initial: { projects: Project[]; settings?: Record<string, un
           };
         case 'conversation.list':
           return { ok: true, result: { conversations: [] } };
+        case 'project.set_pinned': {
+          projects = projects.map((p) => (p.id === payload.project_id ? { ...p, pinned: payload.pinned as boolean } : p));
+          return { ok: true, result: { project: projects.find((p) => p.id === payload.project_id) } };
+        }
         case 'conversation.create':
+          created += 1;
           return {
             ok: true,
             result: {
               conversation: {
-                id: 'conv-1',
-                project_id: payload.project_id,
+                id: `conv-${created}`,
+                project_id: payload.project_id ?? null,
                 title: 'New conversation',
-                session_type: 'code',
+                session_type: payload.project_id ? 'code' : 'work',
                 model: null,
                 created_at: '2026-12-14T10:00:00.000Z',
                 updated_at: '2026-12-14T10:00:00.000Z',
@@ -67,6 +83,9 @@ function fakeBridge(initial: { projects: Project[]; settings?: Record<string, un
             },
           };
         case 'conversation.send_message':
+          if (initial.failSend) {
+            return { ok: false, error: { code: -32022, message: 'Copilot is unavailable', errorCode: 'x', retryable: false } };
+          }
           return {
             ok: true,
             result: {
@@ -80,6 +99,8 @@ function fakeBridge(initial: { projects: Project[]; settings?: Record<string, un
                 status: 'complete',
                 error: null,
                 model: payload.model,
+                attachments: payload.attachments ?? [],
+                execution_mode: payload.execution_mode ?? null,
                 created_at: '2026-12-14T10:00:01.000Z',
               },
             },
@@ -101,6 +122,7 @@ function fakeBridge(initial: { projects: Project[]; settings?: Record<string, un
       }
     },
     selectDirectory: async () => null,
+    selectFiles: async () => [],
     setTheme: async () => {},
     getRuntimeState: async () => ({ state: 'connected' as const }),
     onMessage(l: (message: ShellMessage) => void) {
@@ -171,7 +193,7 @@ describe('store', () => {
     store.openProject('a');
     store.openProject('b');
     store.openProject('c');
-    store.selectProject('b');
+    store.openProject('b');
     store.closeProject('b');
     expect(store.getState().activeProjectId).toBe('c');
     store.closeProject('c');
@@ -191,7 +213,7 @@ describe('store', () => {
     await vi.advanceTimersByTimeAsync(PERSIST_DELAY_MS + 10);
     const writes = fake.calls.filter((c) => c.command === 'settings.set');
     expect(writes).toHaveLength(1);
-    expect(fake.settings.get(LAYOUT_KEY)).toMatchObject({ sidebarWidth: 390, contextWidth: CONTEXT_BOUNDS.min });
+    expect(fake.settings.get(LAYOUT_KEY)).toMatchObject({ sidebarWidth: SIDEBAR_BOUNDS.max, contextWidth: CONTEXT_BOUNDS.min });
   });
 
   test('sending creates the conversation, streams deltas and settles on the stored reply', async () => {
@@ -201,10 +223,15 @@ describe('store', () => {
     expect(store.getState().copilot?.signed_in).toBe(true);
     store.openProject('p');
 
-    const sent = await store.sendMessage('p', 'Hello', 'auto');
+    const sent = await store.sendMessage({ content: 'Hello', model: 'auto', executionMode: 'plan', attachments: [] });
     expect(sent.ok).toBe(true);
     expect(store.getState().activeConversationByProject.p).toBe('conv-1');
-    expect(store.getState().conversationsByProject.p?.map((c) => c.id)).toEqual(['conv-1']);
+    expect(conversationsOfProject(store.getState(), 'p').map((c) => c.id)).toEqual(['conv-1']);
+    expect(fake.calls.find((c) => c.command === 'conversation.send_message')?.payload).toMatchObject({
+      conversation_id: 'conv-1',
+      execution_mode: 'plan',
+      attachments: [],
+    });
     expect(store.getState().conversations['conv-1']?.messages.map((m) => m.content)).toEqual(['Hello']);
 
     const envelope = (event_type: string, payload: unknown, seq: number | null = null) => ({
@@ -231,13 +258,71 @@ describe('store', () => {
       model: 'auto',
       created_at: '2026-12-14T10:00:03.000Z',
     };
-    const conversation = { ...store.getState().conversationsByProject.p?.[0], title: 'Hello', updated_at: '2026-12-14T10:00:03.000Z' };
+    const conversation = { ...conversationsOfProject(store.getState(), 'p')[0], title: 'Hello', updated_at: '2026-12-14T10:00:03.000Z' };
     fake.emit({ kind: 'runtime-event', event: envelope('conversation.message_added', { conversation, message: reply }, 12) });
     const view = store.getState().conversations['conv-1'];
     expect(view?.streaming).toBeNull();
     expect(view?.messages.map((m) => m.id)).toEqual(['msg-1', 'msg-2']);
-    expect(store.getState().conversationsByProject.p?.[0]?.title).toBe('Hello');
+    expect(conversationsOfProject(store.getState(), 'p')[0]?.title).toBe('Hello');
     expect(store.getState().lastSeq).toBe(12);
+  });
+
+  test('work mode conversations have no project; code mode needs one', async () => {
+    const fake = fakeBridge({ projects: [project('p', 'Proj')], settings: { [MODE_KEY]: 'work' } });
+    const store = createStore(fake.bridge);
+    await store.start();
+    expect(store.getState().mode).toBe('work');
+
+    const sent = await store.sendMessage({ content: 'Plan my week', model: 'auto', executionMode: 'ask', attachments: [] });
+    expect(sent.ok).toBe(true);
+    expect(fake.calls.find((c) => c.command === 'conversation.create')?.payload).toEqual({});
+    expect(store.getState().activeWorkConversationId).toBe('conv-1');
+    expect(store.getState().conversationList[0]?.session_type).toBe('work');
+
+    store.setMode('code');
+    expect(currentConversationId(store.getState())).toBeNull();
+    const refused = await store.sendMessage({ content: 'x', model: 'auto', executionMode: 'ask', attachments: [] });
+    expect(refused.ok).toBe(false);
+    expect(store.getState().sendError).toBe('Choose a project folder first.');
+    await vi.advanceTimersByTimeAsync(PERSIST_DELAY_MS + 10);
+    expect(fake.settings.get(MODE_KEY)).toBe('code');
+  });
+
+  test('back and forward walk the navigation history', async () => {
+    const fake = fakeBridge({ projects: [project('p', 'Proj')] });
+    const store = createStore(fake.bridge);
+    await store.start();
+    store.openPage('library');
+    store.openProject('p');
+    store.openPage('agents');
+    expect(store.getState().page).toBe('agents');
+    store.back();
+    expect(store.getState()).toMatchObject({ page: null, mode: 'code', activeProjectId: 'p' });
+    store.back();
+    expect(store.getState()).toMatchObject({ page: 'library', mode: 'work' });
+    store.forward();
+    expect(store.getState()).toMatchObject({ page: null, mode: 'code' });
+    store.openPage('skills');
+    expect(store.getState().history.forward).toEqual([]);
+  });
+
+  test('a failed first message keeps its text and opens the new conversation with the error', async () => {
+    const fake = fakeBridge({ projects: [], failSend: true });
+    const store = createStore(fake.bridge);
+    await store.start();
+    const result = await store.sendMessage({ content: 'Hello?', model: 'auto', executionMode: 'ask', attachments: [] });
+    expect(result.ok).toBe(false);
+    expect(store.getState().activeWorkConversationId).toBe('conv-1');
+    expect(store.getState().sendError).toBe('Copilot is unavailable');
+    expect(drafts.get('conv-1')).toBe('Hello?');
+  });
+
+  test('pinning updates the project', async () => {
+    const fake = fakeBridge({ projects: [project('p', 'Proj')] });
+    const store = createStore(fake.bridge);
+    await store.start();
+    await store.setPinned('p', true);
+    expect(store.getState().projects[0]?.pinned).toBe(true);
   });
 
   test('project.created events add the project once and reconnects reload the list', async () => {
