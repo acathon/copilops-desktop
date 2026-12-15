@@ -89,6 +89,18 @@ export function ProjectTabs({ projects, activeProjectId, onSelect, onClose }: Pr
             onAuxClick={(event) => onAuxClick(event, project.id)}
           >
             <span className={styles.label}>{project.name}</span>
+            {/* Pointer shortcut; keyboard users press Delete (or Ctrl+W). */}
+            <span
+              className={styles.close}
+              aria-hidden="true"
+              title="Close project tab"
+              onClick={(event) => {
+                event.stopPropagation();
+                onClose(project.id);
+              }}
+            >
+              ×
+            </span>
           </button>
         );
       })}

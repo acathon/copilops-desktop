@@ -15,11 +15,24 @@ struct Runtime {
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
     next_id: u64,
+    timeout: Duration,
+    /// Events read while waiting for a response; consumed by `next_event`.
+    stashed_events: std::collections::VecDeque<Value>,
 }
 
 impl Runtime {
     fn start(data_dir: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_copilops-runtime"))
+        Self::start_with(data_dir, true)
+    }
+
+    fn start_with(data_dir: &Path, fake_provider: bool) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_copilops-runtime"));
+        if fake_provider {
+            command.env("COPILOPS_PROVIDER", "fake");
+        } else {
+            command.env_remove("COPILOPS_PROVIDER");
+        }
+        let mut child = command
             .arg("--data-dir")
             .arg(data_dir)
             .env("COPILOPS_LOG", "warn")
@@ -48,6 +61,8 @@ impl Runtime {
             stdin,
             lines: rx,
             next_id: 0,
+            timeout: TIMEOUT,
+            stashed_events: std::collections::VecDeque::new(),
         }
     }
 
@@ -69,16 +84,46 @@ impl Runtime {
     }
 
     fn recv(&self) -> Value {
-        let line = self.lines.recv_timeout(TIMEOUT).expect("runtime response");
+        let line = self
+            .lines
+            .recv_timeout(self.timeout)
+            .expect("runtime response");
         serde_json::from_str(&line).expect("runtime writes JSON lines")
     }
 
-    /// Next message that is a response (skips event notifications).
-    fn recv_response(&self) -> Value {
+    /// Next message that is a response; event notifications are stashed for `next_event`.
+    fn recv_response(&mut self) -> Value {
         loop {
             let v = self.recv();
             if v.get("method").is_none() {
                 return v;
+            }
+            self.stashed_events.push_back(v);
+        }
+    }
+
+    /// Next event notification (stashed ones first).
+    fn next_event(&mut self) -> Value {
+        if let Some(event) = self.stashed_events.pop_front() {
+            return event;
+        }
+        loop {
+            let v = self.recv();
+            if v.get("method").is_some() {
+                return v;
+            }
+        }
+    }
+
+    /// Collects event params until (and including) the first event of `event_type`.
+    fn events_until(&mut self, event_type: &str) -> Vec<Value> {
+        let mut out = Vec::new();
+        loop {
+            let params = self.next_event()["params"].clone();
+            let done = params["event_type"] == event_type;
+            out.push(params);
+            if done {
+                return out;
             }
         }
     }
@@ -233,7 +278,7 @@ fn project_lifecycle_persists_across_restarts() {
         let project = &created["result"]["project"];
         assert_eq!(project["name"], "Alpha", "{created}");
         assert_eq!(project["status"], "active");
-        let event = rt.recv();
+        let event = rt.next_event();
         assert_eq!(event["method"], "event");
         assert_eq!(event["params"]["event_type"], "project.created");
         assert!(event["params"]["seq"].as_u64().unwrap() >= 1);
@@ -287,7 +332,7 @@ fn project_lifecycle_persists_across_restarts() {
 
     let status = rt.request("app.get_status", json!({}));
     assert_eq!(status["result"]["project_count"], 1);
-    assert_eq!(status["result"]["schema_version"], 1);
+    assert_eq!(status["result"]["schema_version"], 2);
 }
 
 #[test]
@@ -343,7 +388,7 @@ fn settings_roundtrip_and_scope_validation() {
         json!({"scope":"global","key":"ui.sidebar_width","value":280}),
     );
     assert_eq!(set["result"]["ok"], true);
-    let event = rt.recv();
+    let event = rt.next_event();
     assert_eq!(event["params"]["event_type"], "setting.changed");
     assert!(
         event["params"]["seq"].is_null(),
@@ -384,11 +429,273 @@ fn shutdown_command_acknowledges_then_exits() {
     let mut rt = Runtime::started(&dir.join("data"));
     let r = rt.request("app.shutdown", json!({}));
     assert_eq!(r["result"]["ok"], true);
-    let event = rt.recv();
+    let event = rt.next_event();
     assert_eq!(event["params"]["event_type"], "runtime.status_changed");
     assert!(rt.wait_exit().success());
     match rt.lines.recv_timeout(Duration::from_millis(200)) {
         Err(RecvTimeoutError::Disconnected) | Err(RecvTimeoutError::Timeout) => {}
         Ok(extra) => panic!("unexpected output after shutdown: {extra}"),
     }
+}
+
+/// Creates a project folder and a project, returning the project id.
+fn create_project(rt: &mut Runtime, dir: &Path, name: &str) -> String {
+    let repo = dir.join(name);
+    std::fs::create_dir_all(&repo).unwrap();
+    let r = rt.request(
+        "project.create",
+        json!({"name": name, "repository_path": repo.to_str().unwrap()}),
+    );
+    r["result"]["project"]["id"]
+        .as_str()
+        .expect("project id")
+        .to_string()
+}
+
+fn create_conversation(rt: &mut Runtime, project_id: &str) -> String {
+    let r = rt.request("conversation.create", json!({"project_id": project_id}));
+    assert_eq!(
+        r["result"]["conversation"]["title"], "New conversation",
+        "{r}"
+    );
+    r["result"]["conversation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn conversation_turn_streams_and_persists() {
+    let dir = temp_dir("conversation");
+    let data = dir.join("data");
+    let (project_id, conversation_id) = {
+        let mut rt = Runtime::started(&data);
+        let status = rt.request("copilot.get_status", json!({}));
+        assert_eq!(status["result"]["signed_in"], true, "{status}");
+        let project_id = create_project(&mut rt, &dir, "chat");
+        let conversation_id = create_conversation(&mut rt, &project_id);
+
+        let sent = rt.request(
+            "conversation.send_message",
+            json!({"conversation_id": conversation_id, "content": "  hello streaming world  "}),
+        );
+        assert_eq!(
+            sent["result"]["user_message"]["content"], "hello streaming world",
+            "{sent}"
+        );
+        assert_eq!(sent["result"]["user_message"]["sequence"], 1);
+        let events = rt.events_until("conversation.turn_finished");
+        let deltas: String = events
+            .iter()
+            .filter(|e| e["event_type"] == "conversation.message_delta")
+            .map(|e| e["payload"]["delta"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(deltas, "You said: hello streaming world");
+        let finished = events.last().unwrap();
+        assert_eq!(finished["payload"]["status"], "complete");
+        let added: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["event_type"] == "conversation.message_added")
+            .collect();
+        assert!(
+            added
+                .iter()
+                .any(|e| e["payload"]["message"]["role"] == "assistant")
+        );
+        assert!(
+            added.iter().all(|e| e["seq"].as_u64().is_some()),
+            "message events are persisted"
+        );
+
+        let got = rt.request(
+            "conversation.get",
+            json!({"conversation_id": conversation_id}),
+        );
+        let messages = got["result"]["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1]["content"], "You said: hello streaming world");
+        assert_eq!(messages[1]["status"], "complete");
+        assert!(got["result"]["streaming"].is_null());
+        assert_eq!(
+            got["result"]["conversation"]["title"],
+            "hello streaming world"
+        );
+        (project_id, conversation_id)
+    };
+
+    // After a restart the conversation, its messages and its title are still there.
+    let mut rt = Runtime::started(&data);
+    let list = rt.request("conversation.list", json!({"project_id": project_id}));
+    assert_eq!(
+        list["result"]["conversations"][0]["id"],
+        conversation_id.as_str()
+    );
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": "again", "model": "fake-fast"}),
+    );
+    assert!(sent.get("result").is_some(), "{sent}");
+    rt.events_until("conversation.turn_finished");
+    let got = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    assert_eq!(got["result"]["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(got["result"]["conversation"]["model"], "fake-fast");
+}
+
+#[test]
+fn conversation_turns_are_exclusive_and_cancellable() {
+    let dir = temp_dir("cancel");
+    let mut rt = Runtime::started(&dir.join("data"));
+    let project_id = create_project(&mut rt, &dir, "slow");
+    let conversation_id = create_conversation(&mut rt, &project_id);
+    let prompt = "[slow] one two three four five six seven eight nine ten";
+    let first = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": prompt}),
+    );
+    assert!(first.get("result").is_some(), "{first}");
+
+    let busy = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": "next"}),
+    );
+    assert_eq!(error_code(&busy), -32009);
+    assert_eq!(
+        busy["error"]["data"]["error_code"],
+        "conversation.turn_in_progress"
+    );
+
+    // Wait for some streamed text, then stop the turn.
+    loop {
+        let event = rt.next_event();
+        if event["params"]["event_type"] == "conversation.message_delta" {
+            break;
+        }
+    }
+    let streaming = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    assert!(
+        streaming["result"]["streaming"]["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("You")
+    );
+    let cancel = rt.request(
+        "conversation.cancel",
+        json!({"conversation_id": conversation_id}),
+    );
+    assert_eq!(cancel["result"]["ok"], true);
+    let events = rt.events_until("conversation.turn_finished");
+    assert_eq!(events.last().unwrap()["payload"]["status"], "cancelled");
+
+    let got = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    let assistant = &got["result"]["messages"][1];
+    assert_eq!(assistant["status"], "cancelled");
+    assert!(
+        assistant["content"].as_str().unwrap().starts_with("You"),
+        "cancelled turns keep the partial text: {assistant}"
+    );
+}
+
+/// Opt-in live test against GitHub Copilot (spends a small amount of Copilot usage).
+/// Run with COPILOPS_REAL_COPILOT=1 and COPILOPS_COPILOT_HOME pointing at a CopilOps
+/// Copilot home that is already signed in (sign in once from the app).
+#[test]
+fn real_copilot_conversation_round_trip() {
+    if std::env::var("COPILOPS_REAL_COPILOT").as_deref() != Ok("1") {
+        eprintln!("skipped: set COPILOPS_REAL_COPILOT=1 to run against the real Copilot service");
+        return;
+    }
+    let dir = temp_dir("real-copilot");
+    let mut rt = Runtime::start_with(&dir.join("data"), false);
+    rt.timeout = Duration::from_secs(120);
+    let r = rt.request(
+        "app.handshake",
+        json!({"protocol_versions":[1],"client":"live-test","client_version":"0","nonce":"live"}),
+    );
+    assert_eq!(r["result"]["nonce"], "live");
+    let status = rt.request("copilot.get_status", json!({"refresh": true}));
+    assert_eq!(
+        status["result"]["signed_in"], true,
+        "sign in to Copilot from the app first: {status}"
+    );
+    assert!(!status["result"]["models"].as_array().unwrap().is_empty());
+
+    let project_id = create_project(&mut rt, &dir, "live");
+    let conversation_id = create_conversation(&mut rt, &project_id);
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": "Reply with exactly one word: pong", "model": "auto"}),
+    );
+    assert!(sent.get("result").is_some(), "{sent}");
+    let events = rt.events_until("conversation.turn_finished");
+    let finished = &events.last().unwrap()["payload"];
+    assert_eq!(finished["status"], "complete", "{finished}");
+    let got = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    let reply = got["result"]["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(reply.contains("pong"), "unexpected reply: {reply}");
+    eprintln!(
+        "live Copilot reply: {reply:?} ({} streamed deltas)",
+        events
+            .iter()
+            .filter(|e| e["event_type"] == "conversation.message_delta")
+            .count()
+    );
+}
+
+#[test]
+fn conversation_failures_are_recorded_and_inputs_validated() {
+    let dir = temp_dir("failure");
+    let mut rt = Runtime::started(&dir.join("data"));
+    let project_id = create_project(&mut rt, &dir, "failing");
+    let conversation_id = create_conversation(&mut rt, &project_id);
+
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": "[fail] please"}),
+    );
+    assert!(sent.get("result").is_some(), "{sent}");
+    let events = rt.events_until("conversation.turn_finished");
+    let finished = &events.last().unwrap()["payload"];
+    assert_eq!(finished["status"], "failed");
+    assert_eq!(finished["error"], "Simulated provider failure");
+    let got = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    assert_eq!(got["result"]["messages"][1]["status"], "failed");
+
+    let empty = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": "   "}),
+    );
+    assert_eq!(error_code(&empty), -32022);
+    let bad_model = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": "hi", "model": "rm -rf"}),
+    );
+    assert_eq!(error_code(&bad_model), -32022);
+    let unknown = rt.request(
+        "conversation.get",
+        json!({"conversation_id": "01890000-0000-7000-8000-000000000000"}),
+    );
+    assert_eq!(error_code(&unknown), -32004);
+    let unknown_project = rt.request(
+        "conversation.create",
+        json!({"project_id": "01890000-0000-7000-8000-000000000000"}),
+    );
+    assert_eq!(error_code(&unknown_project), -32004);
 }

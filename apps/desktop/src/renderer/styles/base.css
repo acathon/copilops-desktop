@@ -81,6 +81,14 @@ button:disabled {
 .btn-ghost {
   border-color: transparent;
   background: transparent;
+  color: var(--text-secondary);
+}
+
+.btn-lg {
+  min-block-size: 40px;
+  padding: 0 var(--space-5);
+  border-radius: 999px;
+  font-size: var(--text-md);
 }
 
 .btn[aria-disabled="true"],

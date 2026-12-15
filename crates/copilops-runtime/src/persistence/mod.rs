@@ -1,5 +1,6 @@
 //! SQLite persistence. The runtime is the only process that opens the database.
 
+pub mod conversations;
 pub mod events;
 pub mod projects;
 pub mod settings;
@@ -16,11 +17,18 @@ struct Migration {
 }
 
 /// Ordered, embedded migrations. Never edit an applied migration: add a new one.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial",
-    sql: include_str!("../../migrations/0001_initial.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial",
+        sql: include_str!("../../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "conversation_provider",
+        sql: include_str!("../../migrations/0002_conversation_provider.sql"),
+    },
+];
 
 /// Highest schema version this build understands.
 pub fn latest_schema_version() -> u32 {

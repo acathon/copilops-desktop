@@ -4,6 +4,17 @@
 import {
   type Ack,
   type Command,
+  type ConversationCancelRequest,
+  type ConversationCreateRequest,
+  type ConversationGetRequest,
+  type ConversationGetResult,
+  type ConversationListRequest,
+  type ConversationListResult,
+  type ConversationResult,
+  type CopilotGetStatusRequest,
+  type CopilotStatus,
+  type SendMessageRequest,
+  type SendMessageResult,
   type EventsResyncRequest,
   type EventsResyncResult,
   type HandshakeRequest,
@@ -36,6 +47,13 @@ export interface CommandMap {
   'project.get': { request: ProjectGetRequest; result: ProjectGetResult };
   'settings.get': { request: SettingsGetRequest; result: SettingsGetResult };
   'settings.set': { request: SettingsSetRequest; result: Ack };
+  'copilot.get_status': { request: CopilotGetStatusRequest; result: CopilotStatus };
+  'copilot.sign_in': { request: Empty; result: Ack };
+  'conversation.create': { request: ConversationCreateRequest; result: ConversationResult };
+  'conversation.list': { request: ConversationListRequest; result: ConversationListResult };
+  'conversation.get': { request: ConversationGetRequest; result: ConversationGetResult };
+  'conversation.send_message': { request: SendMessageRequest; result: SendMessageResult };
+  'conversation.cancel': { request: ConversationCancelRequest; result: Ack };
 }
 
 // Compile-time guard: CommandMap must cover exactly the commands the runtime exports.
