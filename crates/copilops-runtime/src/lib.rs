@@ -7,6 +7,7 @@ pub mod conversations;
 pub mod error;
 pub mod persistence;
 pub mod provider;
+pub mod system;
 pub mod terminal;
 pub mod time;
 pub mod tools;

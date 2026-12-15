@@ -1,0 +1,369 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  min-block-size: 0;
+  /* The native caption buttons sit above this panel's top-right corner. */
+  padding-block-start: var(--header-height);
+  border-inline-start: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 4px 10px 0;
+  border-block-end: 1px solid var(--border-subtle);
+}
+
+.tab {
+  padding: 7px 10px 8px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.tab:hover {
+  color: var(--text-primary);
+}
+
+.tab[aria-selected="true"] {
+  border-block-end-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.scroll {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  padding: 8px 6px 16px;
+}
+
+.muted {
+  padding: 4px 8px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.mono {
+  padding: 0 8px;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+/* Files */
+.tree {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  inline-size: 100%;
+  block-size: 26px;
+  padding-inline-end: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: start;
+}
+
+.node:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.node[data-selected="true"] {
+  background: var(--surface-active);
+  color: var(--text-primary);
+}
+
+.node > svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.twisty {
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+  inline-size: 12px;
+  color: var(--text-muted);
+}
+
+.twisty[data-open="true"] {
+  rotate: 90deg;
+}
+
+.nodeLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Changes */
+.branch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 8px 8px;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.iconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 28px;
+  block-size: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.iconButton:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.group {
+  margin-block-end: 8px;
+}
+
+.groupTitle {
+  display: block;
+  margin: 0;
+  padding: 6px 8px 4px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.count {
+  font-weight: 500;
+}
+
+.changes {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  block-size: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: start;
+}
+
+.change:hover,
+.change[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.changePath {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.letter {
+  flex: none;
+  inline-size: 16px;
+  color: var(--status-warning);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.letter[data-status="added"],
+.letter[data-status="untracked"] {
+  color: var(--status-success);
+}
+
+.letter[data-status="deleted"],
+.letter[data-status="conflicted"] {
+  color: var(--status-danger);
+}
+
+.diff {
+  display: grid;
+  gap: 6px;
+  margin-block-start: 8px;
+  padding: 0 4px;
+}
+
+.diffHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Terminal */
+.terminal {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-block-size: 0;
+}
+
+.terminalOutput {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--surface-code);
+}
+
+.run + .run {
+  margin-block-start: 10px;
+}
+
+.runHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.runCommand {
+  overflow: hidden;
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.exit {
+  flex: none;
+  color: var(--status-warning);
+  font-size: 11.5px;
+}
+
+.exit[data-ok="true"] {
+  color: var(--text-muted);
+}
+
+.runOutput {
+  margin: 4px 0 0;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.prompt {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.promptSign {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.promptInput {
+  flex: 1;
+  min-inline-size: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.error {
+  padding: 4px 10px;
+  color: var(--status-danger);
+  font-size: var(--text-sm);
+}
+
+/* Project */
+.section {
+  display: grid;
+  gap: 4px;
+  margin-block-end: 14px;
+}
+
+.instructions {
+  margin: 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface-input);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+}
+
+.fileList {
+  margin: 0;
+  padding: 0 8px;
+  list-style: none;
+}
+
+.linkButton {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.linkButton:hover {
+  text-decoration: underline;
+}

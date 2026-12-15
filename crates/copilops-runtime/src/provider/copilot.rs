@@ -187,7 +187,7 @@ async fn verify_cli(path: &Path) -> Result<String, String> {
             path.display()
         ));
     }
-    let output = command(Path::new("powershell"))
+    let output = crate::system::powershell()
         .args([
             "-NoProfile",
             "-NonInteractive",

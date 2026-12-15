@@ -61,7 +61,7 @@ Exit: real authenticated Copilot conversation works through the adapter.
 - Terminal integration through runtime.
 - Git status and diff.
 
-Exit: user can complete a basic repository-aware coding task with reviewable changes.
+Exit: user can complete a basic repository-aware coding task with reviewable changes. **Met 2026-12-15** — see `PHASE3_REPORT.md`.
 
 ## Phase 4 — Orchestration
 - Supervisor planning.

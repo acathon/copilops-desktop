@@ -1,0 +1,152 @@
+.activity {
+  display: grid;
+  gap: 10px;
+}
+
+.list {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  gap: 6px;
+}
+
+.summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  padding: 3px 8px 3px 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  text-align: start;
+}
+
+.summary:disabled {
+  cursor: default;
+}
+
+.summary:not(:disabled):hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: 18px;
+  block-size: 18px;
+  color: var(--text-muted);
+}
+
+.row[data-status="succeeded"] .icon {
+  color: var(--status-success);
+}
+
+.row[data-status="failed"] .icon,
+.row[data-status="denied"] .icon {
+  color: var(--status-warning);
+}
+
+.title {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail {
+  overflow: hidden;
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  display: inline-flex;
+  color: var(--text-muted);
+}
+
+.chevron[data-open="true"] {
+  rotate: 90deg;
+}
+
+.dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 50%;
+  background: var(--status-warning);
+}
+
+.spinner {
+  inline-size: 12px;
+  block-size: 12px;
+  border: 2px solid var(--border-strong);
+  border-block-start-color: var(--accent);
+  border-radius: 50%;
+}
+
+.review {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border-subtle));
+  border-radius: var(--radius-lg);
+  background: var(--surface-elevated);
+}
+
+.reviewHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.reviewTitle {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.reviewHint {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.reviewActions {
+  display: flex;
+  gap: 8px;
+}
+
+.error {
+  color: var(--status-danger);
+  font-size: var(--text-sm);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .spinner {
+    animation: spin 0.8s linear infinite;
+  }
+
+  .chevron {
+    transition: rotate 120ms ease;
+  }
+}
+
+@keyframes spin {
+  to {
+    rotate: 360deg;
+  }
+}

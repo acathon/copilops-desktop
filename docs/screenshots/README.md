@@ -18,9 +18,14 @@ path appears in the images.
 | `07-search.png` | Ctrl+K search over conversations and projects |
 | `08-integrations.png` | Integrations: GitHub Copilot status and models |
 | `09-code-conversation-light.png` | Light theme, pinned project, stopped reply |
-| `10-diagnostics-light.png` | Diagnostics panel open |
+| `10-project-panel-light.png` | Project panel open (Files) |
 | `11-copilot-cli-missing.png` | Copilot CLI missing: connection strip under the composer, send disabled |
 | `12-runtime-reconnecting.png` | Runtime killed: reconnecting banner, then automatic recovery |
+| `13-review-change.png` | Agent activity and a proposed edit waiting for review |
+| `14-git-changes.png` | Git changes and diff |
+| `15-editor.png` | On-demand editor beside the conversation |
+| `16-terminal.png` | Project terminal |
+| `17-project-instructions.png` | Project instructions |
 
 ## Phase 1 — Desktop foundation (`phase-1-desktop-foundation/`)
 

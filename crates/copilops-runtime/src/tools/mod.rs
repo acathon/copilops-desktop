@@ -77,7 +77,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "project_search",
-            description: "Search the project's text files for a literal string (case-insensitive).",
+            description: "Search the project's text files with a case-insensitive regular expression.",
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -190,6 +190,11 @@ fn clip(text: String, limit: usize) -> String {
     clipped
 }
 
+/// "1 line", "2 lines".
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 fn fail(text: impl Into<String>) -> ToolOutput {
     ToolOutput {
         ok: false,
@@ -199,7 +204,7 @@ fn fail(text: impl Into<String>) -> ToolOutput {
 
 /// Title shown in the conversation for a tool call.
 fn title_for(name: &str, args: &Value) -> String {
-    let path = arg_str(args, "path").filter(|p| !p.is_empty());
+    let path = arg_str(args, "path").filter(|p| !p.is_empty() && *p != ".");
     match name {
         "project_list_files" => format!("List {}", path.unwrap_or("project files")),
         "project_read_file" => format!("Read {}", path.unwrap_or("a file")),
@@ -306,7 +311,7 @@ async fn run_read_tool(fs: &ProjectFs, name: &str, args: &Value) -> AppResult<(S
             if truncated {
                 text.push_str("… more entries not shown\n");
             }
-            Ok((text, format!("{} entries", entries.len())))
+            Ok((text, counted(entries.len(), "entry", "entries")))
         }
         "project_read_file" => {
             let path = arg_str(args, "path")
@@ -328,13 +333,16 @@ async fn run_read_tool(fs: &ProjectFs, name: &str, args: &Value) -> AppResult<(S
                 .unwrap_or_default()
                 .join("\n");
             let header = if start == 1 && end == lines.len() {
-                format!("File {relative} ({} lines):\n", lines.len())
+                format!(
+                    "File {relative} ({}):\n",
+                    counted(lines.len(), "line", "lines")
+                )
             } else {
                 format!("File {relative}, lines {start}-{end} of {}:\n", lines.len())
             };
             Ok((
                 format!("{header}{body}"),
-                format!("{} lines", end + 1 - start.min(end + 1)),
+                counted(end + 1 - start.min(end + 1), "line", "lines"),
             ))
         }
         "project_search" => {
@@ -360,7 +368,7 @@ async fn run_read_tool(fs: &ProjectFs, name: &str, args: &Value) -> AppResult<(S
             } else if truncated {
                 text.push_str("\n… more matches not shown");
             }
-            Ok((text, format!("{} matches", matches.len())))
+            Ok((text, counted(matches.len(), "match", "matches")))
         }
         "project_git_status" => {
             let status = git::status(fs).await;
@@ -393,7 +401,7 @@ async fn run_read_tool(fs: &ProjectFs, name: &str, args: &Value) -> AppResult<(S
                     change.path
                 ));
             }
-            Ok((text, format!("{} changes", status.changes.len())))
+            Ok((text, counted(status.changes.len(), "change", "changes")))
         }
         "project_git_diff" => {
             let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);
@@ -404,7 +412,7 @@ async fn run_read_tool(fs: &ProjectFs, name: &str, args: &Value) -> AppResult<(S
             } else {
                 result.diff
             };
-            Ok((text, format!("{lines} lines")))
+            Ok((text, counted(lines, "line", "lines")))
         }
         other => Err(AppError::validation(
             "tool",

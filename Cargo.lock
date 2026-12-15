@@ -125,6 +125,7 @@ dependencies = [
  "copilops-protocol",
  "copilot-sdk",
  "ignore",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

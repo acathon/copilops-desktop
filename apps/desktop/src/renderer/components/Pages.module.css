@@ -176,6 +176,11 @@ button.rowMain:hover {
   color: var(--status-warning);
 }
 
+.reviews {
+  display: grid;
+  gap: 12px;
+}
+
 .summary {
   display: flex;
   align-items: center;

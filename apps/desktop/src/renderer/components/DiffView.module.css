@@ -1,0 +1,44 @@
+.diff {
+  margin: 0;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-code);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.diff[data-max="true"] {
+  max-block-size: 320px;
+}
+
+.diff code {
+  display: block;
+  min-inline-size: max-content;
+  padding: 6px 0;
+}
+
+.line {
+  display: block;
+  padding-inline: 12px;
+  white-space: pre;
+}
+
+.line[data-kind="add"] {
+  background: light-dark(rgb(22 163 74 / 0.1), rgb(74 222 128 / 0.1));
+  color: light-dark(#166534, #86efac);
+}
+
+.line[data-kind="del"] {
+  background: light-dark(rgb(220 38 38 / 0.09), rgb(248 113 113 / 0.1));
+  color: light-dark(#991b1b, #fca5a5);
+}
+
+.line[data-kind="hunk"] {
+  color: var(--accent-text);
+}
+
+.line[data-kind="meta"] {
+  color: var(--text-muted);
+}

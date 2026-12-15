@@ -402,7 +402,9 @@ impl ProjectFs {
         Ok((normalized, sha256_hex(content.as_bytes())))
     }
 
-    /// Case-insensitive literal search over text files (honours .gitignore).
+    /// Case-insensitive search over text files (honours .gitignore). The query is
+    /// a regular expression (linear-time engine, bounded size); text that is not
+    /// a valid expression is searched literally.
     pub fn search(
         &self,
         query: &str,
@@ -410,10 +412,18 @@ impl ProjectFs {
         limit: usize,
         actor: Actor,
     ) -> AppResult<(Vec<SearchMatch>, bool)> {
-        let needle = query.to_lowercase();
-        if needle.trim().is_empty() {
+        if query.trim().is_empty() {
             return Err(AppError::validation("query", "must not be empty"));
         }
+        let build = |pattern: &str| {
+            regex::RegexBuilder::new(pattern)
+                .case_insensitive(true)
+                .size_limit(1 << 20)
+                .build()
+        };
+        let pattern = build(query)
+            .or_else(|_| build(&regex::escape(query)))
+            .map_err(|_| AppError::validation("query", "is too long or too complex"))?;
         let (dir, _) = self.resolve_existing(relative, actor)?;
         let walker = ignore::WalkBuilder::new(&dir)
             .hidden(false)
@@ -447,7 +457,7 @@ impl ProjectFs {
             }
             let text = String::from_utf8_lossy(&bytes);
             for (index, line) in text.lines().enumerate() {
-                if line.to_lowercase().contains(&needle) {
+                if pattern.is_match(line) {
                     if matches.len() >= limit {
                         return Ok((matches, true));
                     }
@@ -600,6 +610,10 @@ mod tests {
 
         let (hits, _) = fs.search("ADD", "", 10, Actor::Agent).unwrap();
         assert_eq!(hits[0].path, "src/lib.rs");
+        let (hits, _) = fs.search("nothing|fn a\\w+", "", 10, Actor::Agent).unwrap();
+        assert_eq!(hits.len(), 1, "regular expressions work");
+        let (hits, _) = fs.search("add(", "", 10, Actor::Agent).unwrap();
+        assert_eq!(hits.len(), 1, "invalid expressions are searched literally");
         let (hits, _) = fs.search("TOKEN", "", 10, Actor::Agent).unwrap();
         assert!(hits.is_empty(), "secret files are not searched for agents");
         let _ = std::fs::remove_dir_all(base);

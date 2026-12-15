@@ -44,6 +44,11 @@ Shown for a new conversation in either mode: the CopilOps mark and a time-of-day
 ### 3.2 Pages
 Projects (list, pin, add), Library (all conversations, All / Work / Code filter, title filter), Agents (available agents and their state, activity summary), Tasks (work in progress with Stop), Integrations (GitHub Copilot status, models, MCP servers), Skills. Pages show real runtime state only; where a capability does not exist yet the page says so plainly.
 
+### 3.3 Project panel and editor (Code mode)
+The right panel holds Files (lazy tree, `.gitignore` respected), Changes (branch, staged and unstaged files, diff), Terminal (the user's commands, output, exit code, Stop) and Project (instructions for the agent, repository instruction files). Opening a file splits the workspace into conversation and editor; Ctrl+S saves, unsaved text survives closing the editor within the session, and an approved agent edit reloads an unmodified file.
+
+Agent activity appears inside the reply as one quiet line per tool call. A proposed change shows as a card with its diff and Approve / Reject; the same card appears on the Tasks page.
+
 ## 4. Conversation workspace
 Required:
 - Streaming assistant output.

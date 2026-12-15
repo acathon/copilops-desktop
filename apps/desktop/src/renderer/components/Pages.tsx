@@ -2,7 +2,16 @@
 // Integrations and Skills. Every page shows real runtime state; none is a mock.
 import type { Conversation, CopilotStatus } from '@copilops/protocol';
 import { type ReactNode, useState } from 'react';
-import { type AppState, activeTurns, conversationsOfProject, type Page, useAppState, useStore } from '../state/store';
+import {
+  type AppState,
+  activeTurns,
+  conversationsOfProject,
+  type Page,
+  pendingApprovals,
+  useAppState,
+  useStore,
+} from '../state/store';
+import { approvalActivity, ReviewCard } from './ActivityList';
 import {
   ChatIcon,
   CodeIcon,
@@ -228,8 +237,19 @@ function TasksPage() {
   const store = useStore();
   const state = useAppState();
   const turns = activeTurns(state);
+  const waiting = pendingApprovals(state);
   return (
     <PageFrame testId="page-tasks" title="Tasks" description="Work agents are doing for you, across Work and your projects.">
+      {waiting.length > 0 ? (
+        <>
+          <h2 className={styles.sectionTitle}>Waiting for your review</h2>
+          <div className={styles.reviews}>
+            {waiting.map((approval) => (
+              <ReviewCard key={approval.id} activity={approvalActivity(approval)} />
+            ))}
+          </div>
+        </>
+      ) : null}
       <h2 className={styles.sectionTitle}>In progress</h2>
       {turns.length > 0 ? (
         <ul className={styles.list}>

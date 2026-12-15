@@ -18,13 +18,10 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 
 pub const MAX_COMMAND_CHARS: usize = 8000;
 pub const MAX_CONCURRENT_RUNS: usize = 4;
 const CHUNK_BYTES: usize = 8 * 1024;
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct Run {
     pid: Option<u32>,
@@ -140,7 +137,7 @@ impl TerminalService {
         let script = format!(
             "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $OutputEncoding = [Text.Encoding]::UTF8; {command}"
         );
-        let mut process = Command::new("powershell.exe");
+        let mut process = crate::system::powershell();
         process
             .args([
                 "-NoLogo",
@@ -154,8 +151,6 @@ impl TerminalService {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        #[cfg(windows)]
-        process.creation_flags(CREATE_NO_WINDOW);
         let mut child = match process.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -249,13 +244,11 @@ impl TerminalService {
             run.pid
         };
         if let Some(pid) = pid {
-            let mut kill = Command::new("taskkill");
+            let mut kill = crate::system::taskkill();
             kill.args(["/PID", &pid.to_string(), "/T", "/F"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            #[cfg(windows)]
-            kill.creation_flags(CREATE_NO_WINDOW);
             let _ = kill.status().await;
         }
         Ok(())

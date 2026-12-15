@@ -1,11 +1,12 @@
 // Workspace shell: sidebar | main (integrated title bar + current view) | context panel.
-import { type CSSProperties, useEffect, useMemo, useState } from 'react';
+import { type CSSProperties, lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { ChatSurface } from './components/ChatSurface';
 import { ModeSwitch, WindowNav } from './components/Chrome';
 import { ContextPanel } from './components/ContextPanel';
 import { PanelRightIcon } from './components/icons';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { PageView } from './components/Pages';
+import { ProjectPanel } from './components/ProjectPanel';
 import { ProjectTabs, tabId } from './components/ProjectTabs';
 import { RuntimeBanner } from './components/RuntimeStatus';
 import { SearchDialog } from './components/SearchDialog';
@@ -14,6 +15,9 @@ import { Splitter } from './components/Splitter';
 import styles from './App.module.css';
 import { SIDEBAR_BOUNDS } from './state/layout';
 import { currentConversationId, useAppState, useStore } from './state/store';
+
+// The editor is optional: its code loads when the first file is opened.
+const EditorPane = lazy(() => import('./components/EditorPane').then((m) => ({ default: m.EditorPane })));
 
 export function App() {
   const store = useStore();
@@ -31,6 +35,9 @@ export function App() {
   const conversationId = currentConversationId(state);
   const conversation = conversationId ? state.conversationList.find((c) => c.id === conversationId) : undefined;
   const showTabs = state.mode === 'code' && openProjects.length > 0;
+  const codeProject = state.mode === 'code' ? activeProject : null;
+  const editorFile =
+    codeProject && !state.page && state.openFile?.projectId === codeProject.id ? state.openFile.path : null;
   const title = state.page ? PAGE_INFO[state.page].label : state.mode === 'work' ? (conversation?.title ?? '') : '';
 
   useEffect(() => {
@@ -136,7 +143,7 @@ export function App() {
             <button
               type="button"
               className={styles.iconButton}
-              aria-label="Diagnostics panel"
+              aria-label={codeProject ? 'Project panel' : 'Diagnostics panel'}
               aria-expanded={!layout.contextCollapsed}
               aria-controls="context-panel"
               onClick={toggleContext}
@@ -151,8 +158,20 @@ export function App() {
           {state.page ? (
             <PageView page={state.page} onAddProject={() => setDialogOpen(true)} />
           ) : showTabs && activeProject ? (
-            <div className={styles.panel} role="tabpanel" aria-labelledby={tabId(activeProject.id)}>
-              <ChatSurface onAddProject={() => setDialogOpen(true)} />
+            <div
+              className={styles.panel}
+              role="tabpanel"
+              aria-labelledby={tabId(activeProject.id)}
+              data-split={editorFile ? 'true' : undefined}
+            >
+              <div className={styles.chat}>
+                <ChatSurface onAddProject={() => setDialogOpen(true)} />
+              </div>
+              {editorFile ? (
+                <Suspense fallback={null}>
+                  <EditorPane key={`${activeProject.id}:${editorFile}`} projectId={activeProject.id} path={editorFile} />
+                </Suspense>
+              ) : null}
             </div>
           ) : (
             <ChatSurface onAddProject={() => setDialogOpen(true)} />
@@ -160,18 +179,22 @@ export function App() {
         </main>
       </div>
 
-      <ContextPanel
-        hidden={layout.contextCollapsed}
-        project={state.mode === 'code' ? activeProject : null}
-        runtime={state.runtime}
-        status={state.status}
-        copilot={state.copilot}
-        onRefresh={() => {
-          if (state.runtime.state !== 'connected') return;
-          void store.refreshStatus();
-          void store.refreshCopilot(true);
-        }}
-      />
+      {codeProject ? (
+        <ProjectPanel key={codeProject.id} project={codeProject} hidden={layout.contextCollapsed} />
+      ) : (
+        <ContextPanel
+          hidden={layout.contextCollapsed}
+          project={null}
+          runtime={state.runtime}
+          status={state.status}
+          copilot={state.copilot}
+          onRefresh={() => {
+            if (state.runtime.state !== 'connected') return;
+            void store.refreshStatus();
+            void store.refreshCopilot(true);
+          }}
+        />
+      )}
       <NewProjectDialog open={dialogOpen} onClose={() => setDialogOpen(false)} />
       <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
     </div>

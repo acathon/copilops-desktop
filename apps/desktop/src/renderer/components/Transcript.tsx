@@ -2,6 +2,8 @@
 // bubbles; assistant replies render as Markdown with a small action row.
 import type { Message } from '@copilops/protocol';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { StreamingView } from '../state/store';
+import { ActivityList } from './ActivityList';
 import { attachmentLabel } from './Composer';
 import { CopyButton, Markdown } from './Markdown';
 import { FileIcon, PlanIcon, WarningIcon } from './icons';
@@ -12,6 +14,7 @@ const timeFormat = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute:
 function AssistantMessage({ message }: { message: Message }) {
   return (
     <article className={styles.assistant} aria-label="Copilot response" data-testid="assistant-message">
+      <ActivityList activity={message.activity ?? []} />
       {message.content ? <Markdown text={message.content} /> : null}
       {message.status === 'cancelled' ? <p className={styles.note}>Stopped before completion.</p> : null}
       {message.status === 'failed' ? (
@@ -59,7 +62,7 @@ function UserMessage({ message, projectRoot }: { message: Message; projectRoot: 
 
 export interface TranscriptProps {
   messages: Message[];
-  streaming: { turnId: string; content: string } | null;
+  streaming: StreamingView | null;
   /** The reply in progress answers a Plan-mode message. */
   planning?: boolean;
   projectRoot: string | null;
@@ -75,7 +78,7 @@ export function Transcript({ messages, streaming, planning = false, projectRoot 
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
-  }, [messages, streaming?.content]);
+  }, [messages, streaming?.content, streaming?.activity]);
 
   // Announce completion once (not every streamed token) to assistive technology.
   useEffect(() => {
@@ -102,9 +105,10 @@ export function Transcript({ messages, streaming, planning = false, projectRoot 
         )}
         {streaming ? (
           <article className={styles.assistant} aria-label="Copilot is responding" data-testid="streaming-message">
+            <ActivityList activity={streaming.activity} />
             {streaming.content ? (
               <Markdown text={streaming.content} />
-            ) : (
+            ) : streaming.activity.some((a) => a.status === 'awaiting_approval') ? null : (
               <p className={styles.thinking}>
                 <span className={styles.pulse} aria-hidden="true" />
                 {planning ? 'Planning…' : 'Thinking…'}

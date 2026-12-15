@@ -96,9 +96,17 @@
 }
 
 .workspace,
-.panel {
+.panel,
+.chat {
   display: flex;
   flex: 1;
   flex-direction: column;
+  min-inline-size: 0;
   min-block-size: 0;
+}
+
+/* Conversation | editor, side by side, when a file is open. */
+.panel[data-split="true"] {
+  display: grid;
+  grid-template-columns: minmax(360px, 1fr) minmax(0, 1.1fr);
 }

@@ -54,6 +54,12 @@ Phase 3 shell (implemented):
 - `conversation.list {project_id?, session_type?, limit?}`: filters are optional; `limit` defaults to 200 (max 500), most recently updated first.
 - `conversation.send_message {conversation_id, content, model?, execution_mode?, attachments?}`: `execution_mode` is `ask` (default) or `plan`. `attachments` are absolute paths of files the user picked; the runtime accepts them only in Code conversations, resolves each path (following links) and refuses anything outside the project folder, not a regular file, larger than 256 KB, not UTF-8 text, or more than 5 files. The runtime reads the files itself and appends them to the prompt; the stored message keeps the text as typed plus `attachments` (paths relative to the project) and `execution_mode`.
 
+Phase 3 workbench (implemented), all scoped to one project and confined to its folder by the runtime:
+- `approval.list {project_id?, status?}`, `approval.decide {approval_id, decision: approve|reject}`. A decision covers that one operation; deciding twice fails with `approval.not_pending`.
+- `git.status {project_id}`, `git.diff {project_id, path?, staged?}` (read-only; no fsmonitor, external diff or textconv).
+- `file.list {project_id, path?}`, `file.read`, `file.write {…, expected_sha256?}` (the user's own edits; a stale hash fails with `file.changed`; paths outside the project fail with `policy.path_denied`).
+- `terminal.run {project_id, command}`, `terminal.cancel {run_id}`: the user's own PowerShell commands. Agents cannot reach this service.
+
 Later phases: `task.list`, `task.create`, `task.transition`, `agent.list`, `agent.get_execution`, `execution.cancel`, `approval.list`, `approval.decide`, `integration.list`, `integration.enable`, `integration.disable`, `request.cancel`.
 
 ## 6. Events
@@ -61,7 +67,7 @@ Phase 1 (implemented): `project.created` (persisted), `setting.changed` (ephemer
 
 Phase 2 (implemented): `conversation.created` and `conversation.message_added` (persisted); `conversation.turn_started`, `conversation.message_delta`, `conversation.turn_finished` and `copilot.status_changed` (ephemeral).
 
-Phase 3 shell (implemented): `project.updated` (persisted; carries the project after a pin change).
+Phase 3 (implemented): `project.updated`, `approval.requested`, `approval.decided` (persisted); `conversation.tool_activity`, `project.files_changed`, `terminal.output`, `terminal.exited` (ephemeral). Tool activity is also stored with the assistant message.
 
 Planned: `runtime.status_changed`, `conversation.message_delta` (ephemeral), `conversation.message_completed`, `execution.created`, `execution.status_changed`, `agent.started`, `agent.delegated`, `agent.completed`, `agent.failed`, `tool.authorization_requested`, `tool.started`, `tool.completed`, `approval.requested`, `approval.decided`, `task.updated`, `validation.started`, `validation.completed`.
 

@@ -1,10 +1,22 @@
 // Application state for the renderer. Server state comes only from the runtime
 // protocol; UI preferences are persisted through `settings.*` commands.
 import type {
+  Approval,
+  ApprovalDecision,
   Conversation,
   CopilotStatus,
   EventEnvelope,
   ExecutionMode,
+  FileListResult,
+  FileReadResult,
+  FileWriteResult,
+  FilesChangedPayload,
+  GitDiffResult,
+  GitStatusResult,
+  TerminalExitedPayload,
+  TerminalOutputPayload,
+  ToolActivity,
+  ToolActivityPayload,
   MessageAddedPayload,
   MessageDeltaPayload,
   Message,
@@ -34,11 +46,37 @@ export interface Location {
   conversationId: string | null;
 }
 
+export interface StreamingView {
+  turnId: string;
+  /** Text streamed so far. */
+  content: string;
+  /** Tool calls made so far in this turn. */
+  activity: ToolActivity[];
+}
+
 export interface ConversationView {
   messages: Message[];
-  /** Text streamed so far for the turn in progress, if any. */
-  streaming: { turnId: string; content: string } | null;
+  streaming: StreamingView | null;
   loaded: boolean;
+}
+
+/** A command the user ran in a project's terminal. */
+export interface TerminalRun {
+  id: string;
+  projectId: string;
+  command: string;
+  output: string;
+  running: boolean;
+  exitCode: number | null;
+  cancelled: boolean;
+}
+
+/** Per-project setting holding the user's instructions for the agent. */
+export const INSTRUCTIONS_KEY = 'project.instructions';
+const MAX_TERMINAL_OUTPUT = 200_000;
+
+function upsertActivity(list: ToolActivity[], activity: ToolActivity): ToolActivity[] {
+  return list.some((a) => a.id === activity.id) ? list.map((a) => (a.id === activity.id ? activity : a)) : [...list, activity];
 }
 
 export interface AppState {
@@ -63,6 +101,13 @@ export interface AppState {
   history: { back: Location[]; forward: Location[] };
   /** Why the last message could not be sent; cleared on the next send or navigation. */
   sendError: string | null;
+  /** Approvals by id: pending ones and those decided in this session. */
+  approvals: Record<string, Approval>;
+  /** Bumped when files of a project change through CopilOps (panels refresh). */
+  filesVersion: Record<string, number>;
+  terminalRuns: TerminalRun[];
+  /** The file open in the editor, if any. */
+  openFile: { projectId: string; path: string } | null;
 }
 
 /** Unsent composer text by context key (see `composerKey`). */
@@ -129,6 +174,13 @@ export function activeTurns(state: AppState): { conversation: Conversation; cont
   });
 }
 
+/** Agent operations waiting for the user's decision, oldest first. */
+export function pendingApprovals(state: AppState): Approval[] {
+  return Object.values(state.approvals)
+    .filter((a) => a.status === 'pending')
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
 /** Projects ordered by their latest conversation, then by creation. */
 export function projectsByRecency(state: AppState): Project[] {
   const latest = new Map<string, string>();
@@ -175,6 +227,10 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     conversations: {},
     history: { back: [], forward: [] },
     sendError: null,
+    approvals: {},
+    filesVersion: {},
+    terminalRuns: [],
+    openFile: null,
   };
   const listeners = new Set<() => void>();
   const pendingWrites = new Map<string, unknown>();
@@ -237,10 +293,22 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     upsert(conversation);
     updateView(conversationId, () => ({
       messages,
-      streaming: streaming ? { turnId: streaming.turn_id, content: streaming.content } : null,
+      streaming: streaming
+        ? { turnId: streaming.turn_id, content: streaming.content, activity: streaming.activity }
+        : null,
       loaded: true,
     }));
   }
+
+  async function loadApprovals(): Promise<void> {
+    const outcome = await bridge.request('approval.list', { status: 'pending' });
+    if (!outcome.ok) return;
+    const pending = Object.fromEntries(outcome.result.approvals.map((a) => [a.id, a]));
+    const kept = Object.fromEntries(Object.entries(state.approvals).filter(([, a]) => a.status !== 'pending'));
+    set({ approvals: { ...kept, ...pending } });
+  }
+
+  const setApproval = (approval: Approval) => set({ approvals: { ...state.approvals, [approval.id]: approval } });
 
   const ensureLoaded = (conversationId: string | null) => {
     if (conversationId && !state.conversations[conversationId]?.loaded) void loadConversation(conversationId);
@@ -290,6 +358,7 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     await Promise.all([
       refreshStatus(),
       refreshCopilot(),
+      loadApprovals(),
       loadConversations(),
       ...state.openProjectIds.map((id) => loadConversations(id)),
       ...[state.activeWorkConversationId, ...Object.values(state.activeConversationByProject)]
@@ -331,16 +400,72 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
         const { conversation_id, turn_id } = event.payload as { conversation_id: string; turn_id: string };
         updateView(conversation_id, (view) => ({
           ...view,
-          streaming: view.streaming?.turnId === turn_id ? view.streaming : { turnId: turn_id, content: view.streaming?.content ?? '' },
+          streaming:
+            view.streaming?.turnId === turn_id
+              ? view.streaming
+              : { turnId: turn_id, content: view.streaming?.content ?? '', activity: view.streaming?.activity ?? [] },
         }));
         break;
       }
       case 'conversation.message_delta': {
         const { conversation_id, turn_id, delta } = event.payload as MessageDeltaPayload;
-        updateView(conversation_id, (view) => ({
-          ...view,
-          streaming: { turnId: turn_id, content: (view.streaming?.turnId === turn_id ? view.streaming.content : '') + delta },
-        }));
+        updateView(conversation_id, (view) => {
+          const same = view.streaming?.turnId === turn_id;
+          return {
+            ...view,
+            streaming: {
+              turnId: turn_id,
+              content: (same ? (view.streaming?.content ?? '') : '') + delta,
+              activity: same ? (view.streaming?.activity ?? []) : [],
+            },
+          };
+        });
+        break;
+      }
+      case 'conversation.tool_activity': {
+        const { conversation_id, turn_id, activity } = event.payload as ToolActivityPayload;
+        updateView(conversation_id, (view) => {
+          const same = view.streaming?.turnId === turn_id;
+          return {
+            ...view,
+            streaming: {
+              turnId: turn_id,
+              content: same ? (view.streaming?.content ?? '') : '',
+              activity: upsertActivity(same ? (view.streaming?.activity ?? []) : [], activity),
+            },
+          };
+        });
+        break;
+      }
+      case 'approval.requested':
+      case 'approval.decided': {
+        const approval = (event.payload as { approval?: Approval } | null)?.approval;
+        if (approval) setApproval(approval);
+        break;
+      }
+      case 'project.files_changed': {
+        const { project_id } = event.payload as FilesChangedPayload;
+        set({ filesVersion: { ...state.filesVersion, [project_id]: (state.filesVersion[project_id] ?? 0) + 1 } });
+        break;
+      }
+      case 'terminal.output': {
+        const { run_id, data } = event.payload as TerminalOutputPayload;
+        set({
+          terminalRuns: state.terminalRuns.map((run) =>
+            run.id === run_id ? { ...run, output: (run.output + data).slice(-MAX_TERMINAL_OUTPUT) } : run,
+          ),
+        });
+        break;
+      }
+      case 'terminal.exited': {
+        const { run_id, exit_code, cancelled } = event.payload as TerminalExitedPayload;
+        set({
+          terminalRuns: state.terminalRuns.map((run) =>
+            run.id === run_id ? { ...run, running: false, exitCode: exit_code ?? null, cancelled } : run,
+          ),
+        });
+        const run = state.terminalRuns.find((r) => r.id === run_id);
+        if (run) set({ filesVersion: { ...state.filesVersion, [run.projectId]: (state.filesVersion[run.projectId] ?? 0) + 1 } });
         break;
       }
       case 'conversation.turn_finished': {
@@ -544,7 +669,7 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
       ...view,
       loaded: true,
       messages: view.messages.some((m) => m.id === message.id) ? view.messages : [...view.messages, message],
-      streaming: view.streaming ?? { turnId, content: '' },
+      streaming: view.streaming ?? { turnId, content: '', activity: [] },
     }));
     if (created) openConversation(created);
     return { ok: true };
@@ -585,6 +710,85 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     return bridge.request('project.get', { project_id: id });
   }
 
+  async function decideApproval(approvalId: string, decision: ApprovalDecision): Promise<RequestOutcome<{ approval: Approval }>> {
+    const outcome = await bridge.request('approval.decide', { approval_id: approvalId, decision });
+    if (outcome.ok) setApproval(outcome.result.approval);
+    else void loadApprovals();
+    return outcome;
+  }
+
+  function gitStatus(projectId: string): Promise<RequestOutcome<GitStatusResult>> {
+    return bridge.request('git.status', { project_id: projectId });
+  }
+
+  function gitDiff(projectId: string, path: string | null, staged = false): Promise<RequestOutcome<GitDiffResult>> {
+    return bridge.request('git.diff', { project_id: projectId, path, staged });
+  }
+
+  function listFiles(projectId: string, path: string): Promise<RequestOutcome<FileListResult>> {
+    return bridge.request('file.list', { project_id: projectId, path });
+  }
+
+  function readFile(projectId: string, path: string): Promise<RequestOutcome<FileReadResult>> {
+    return bridge.request('file.read', { project_id: projectId, path });
+  }
+
+  function writeFile(
+    projectId: string,
+    path: string,
+    content: string,
+    expectedSha256: string | null,
+  ): Promise<RequestOutcome<FileWriteResult>> {
+    return bridge.request(
+      'file.write',
+      { project_id: projectId, path, content, expected_sha256: expectedSha256 },
+      { idempotencyKey: crypto.randomUUID() },
+    );
+  }
+
+  function openFileInEditor(projectId: string, path: string | null): void {
+    set({ openFile: path ? { projectId, path } : null });
+  }
+
+  async function runCommand(projectId: string, command: string): Promise<RequestOutcome<{ run_id: string }>> {
+    const outcome = await bridge.request(
+      'terminal.run',
+      { project_id: projectId, command },
+      { idempotencyKey: crypto.randomUUID() },
+    );
+    if (outcome.ok) {
+      const run: TerminalRun = {
+        id: outcome.result.run_id,
+        projectId,
+        command,
+        output: '',
+        running: true,
+        exitCode: null,
+        cancelled: false,
+      };
+      set({ terminalRuns: [...state.terminalRuns.filter((r) => r.id !== run.id), run].slice(-50) });
+    }
+    return outcome;
+  }
+
+  async function cancelCommand(runId: string): Promise<void> {
+    await bridge.request('terminal.cancel', { run_id: runId });
+  }
+
+  function clearTerminal(projectId: string): void {
+    set({ terminalRuns: state.terminalRuns.filter((r) => r.projectId !== projectId || r.running) });
+  }
+
+  async function getInstructions(projectId: string): Promise<string> {
+    const outcome = await bridge.request('settings.get', { scope: projectId, key: INSTRUCTIONS_KEY });
+    return outcome.ok && typeof outcome.result.value === 'string' ? outcome.result.value : '';
+  }
+
+  async function setInstructions(projectId: string, text: string): Promise<boolean> {
+    const outcome = await bridge.request('settings.set', { scope: projectId, key: INSTRUCTIONS_KEY, value: text });
+    return outcome.ok;
+  }
+
   async function start(): Promise<() => void> {
     const unsubscribe = bridge.onMessage(handleMessage);
     const info = await bridge.getRuntimeState();
@@ -619,6 +823,18 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     setPinned,
     createProject,
     getProject,
+    decideApproval,
+    gitStatus,
+    gitDiff,
+    listFiles,
+    readFile,
+    writeFile,
+    openFileInEditor,
+    runCommand,
+    cancelCommand,
+    clearTerminal,
+    getInstructions,
+    setInstructions,
     selectDirectory: () => bridge.selectDirectory(),
     selectFiles: (defaultPath?: string) => bridge.selectFiles(defaultPath),
   };

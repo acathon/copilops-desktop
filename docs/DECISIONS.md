@@ -98,10 +98,21 @@ Record significant decisions here. Each decision should include date, status, co
 - Decision: One shell with two modes. Work conversations have no project and run Copilot in an empty CopilOps-owned folder; Code conversations belong to one project. Navigation (New, Search, Projects, Library, Agents, Tasks, Integrations, Skills), pinned projects (migration 0003, `project.set_pinned`), back/forward history and a Plan execution mode (Copilot `AgentMode::Plan`; tools stay denied) are added. File attachments are picked in a native dialog, but the runtime reads them: only regular UTF-8 files inside the conversation's project, at most 5 × 256 KB, are appended to the prompt. The renderer cannot make the runtime read outside the project, and Copilot never receives a path to open.
 - Consequences: The renderer derives per-project and Work lists from one conversation list. Tasks, Skills and MCP integrations show honest empty states until orchestration, the harness and integrations exist (Phases 4–7). The Agent Dashboard is a page, not the whole application.
 
+## ADR-019 — Agent tools run in the runtime; edits need approval until a sandbox exists
+- Status: Accepted (2026-12-15)
+- Context: Phase 3 needs repository-aware coding, but agent processes must not run before isolation is proven (SANDBOX_DESIGN §6).
+- Decision: Code conversations offer Copilot only CopilOps tools (`project_list_files`, `project_read_file`, `project_search`, `project_git_status`, `project_git_diff`, `project_edit_file`, `project_create_file`), registered through the SDK with Rust handlers. Copilot's built-in tools are excluded by the tool allowlist and denied again by the pre-tool hook. Reads run directly, confined to the canonical project folder; edits and new files wait for an allow-once approval bound to that exact change and are re-checked against the file hash before an atomic write. There is no command tool.
+- Consequences: This is in-process path policy, not a sandbox: it is enough because no agent-controlled process runs. `HARNESS_SECURITY.md` §4 lists "edit assigned files: allow"; until Phase 5 the stricter rule (approval) applies. Pending approvals expire on restart and are never replayed.
+
+## ADR-020 — On-demand editor: CodeMirror 6
+- Status: Accepted (2026-12-15)
+- Context: Monaco needs web workers and a large bundle; the renderer's CSP allows no inline styles or eval.
+- Decision: CodeMirror 6, loaded only when a file is opened (separate chunk). It is mounted in a shadow root, where it uses constructable stylesheets; in the document it injects `<style>` elements, which the CSP blocks. The CSP stays unchanged.
+- Consequences: Global CSS does not reach the editor; it is themed through design-token custom properties, which do.
+
 ## Open decisions
 - Exact Windows sandbox provider (ADR-014 spike).
 - Copilot runtime launch mode and redistribution terms (ADR-013 spike).
-- Embedded editor choice (Monaco vs CodeMirror 6).
 - VS Code extension compatibility mechanism (recommendation: none in v1; see `EXTENSION_COMPATIBILITY.md`).
 - Global concurrency defaults.
 - Installer/update channel (Squirrel.Windows via Forge vs MSIX/NSIS).

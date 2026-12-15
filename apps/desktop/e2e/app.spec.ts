@@ -2,7 +2,7 @@
 // The runtime uses its deterministic fake provider here (COPILOPS_PROVIDER=fake,
 // honoured only by unpackaged debug builds), so these tests spend no Copilot credits.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { type ElectronApplication, _electron as electron, expect, type Page, test } from '@playwright/test';
@@ -264,10 +264,10 @@ test('work and code conversations, attachments, plan mode, search and history', 
   await page.getByRole('button', { name: 'Use light theme' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await screenshot(page, '09-code-conversation-light');
-  await page.getByRole('button', { name: 'Diagnostics panel' }).click();
-  await expect(page.getByRole('complementary', { name: 'Context' })).toBeVisible();
-  await screenshot(page, '10-diagnostics-light');
-  await page.getByRole('button', { name: 'Diagnostics panel' }).click();
+  await page.getByRole('button', { name: 'Project panel' }).click();
+  await expect(page.getByTestId('project-panel')).toBeVisible();
+  await screenshot(page, '10-project-panel-light');
+  await page.getByRole('button', { name: 'Project panel' }).click();
   await page.waitForTimeout(600); // let debounced settings writes land
   await app.close();
   await expect.poll(() => [...runtimePids()].filter((pid) => !before.has(pid)).length, { timeout: 10_000 }).toBe(0);
@@ -282,6 +282,92 @@ test('work and code conversations, attachments, plan mode, search and history', 
     await expect(page.getByRole('button', { name: 'Unpin Alpha' }).first()).toBeVisible();
     await page.getByTestId('conversation-item').first().click();
     await expect(page.getByRole('tabpanel', { name: 'Alpha' }).getByTestId('user-message')).toHaveCount(2);
+  } finally {
+    await app.close();
+  }
+});
+
+test('a coding task: the agent reads, proposes edits, the user reviews, edits and runs commands', async () => {
+  const { app, page } = await launch(tempDir('coding'));
+  try {
+    const repo = tempDir('repo-task');
+    writeFileSync(path.join(repo, 'greet.js'), "export const greet = () => 'helo';\n");
+    writeFileSync(path.join(repo, 'AGENTS.md'), '# Rules\n');
+    const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' });
+    git('init', '-b', 'main');
+    git('add', '.');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'start');
+    await addProject(app, page, repo, 'Greeter');
+    const workspace = page.getByRole('tabpanel', { name: 'Greeter' });
+
+    // The agent reads freely, then proposes an edit that waits for review.
+    await send(
+      page,
+      'Fix the typo [tool project_read_file {"path":"greet.js"}] [tool project_edit_file {"path":"greet.js","old_text":"helo","new_text":"hello"}]',
+    );
+    const card = workspace.getByTestId('approval-card');
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(card.getByTestId('diff-view')).toContainText("+export const greet = () => 'hello';");
+    expect(readFileSync(path.join(repo, 'greet.js'), 'utf8')).toContain('helo');
+    await screenshot(page, '13-review-change');
+
+    // It is also listed on the Tasks page; approve it from there.
+    await page.getByTestId('nav-tasks').click();
+    await expect(page.getByTestId('page-tasks').getByTestId('approval-card')).toHaveCount(1);
+    await page.getByTestId('approve-change').click();
+    await expect(page.getByTestId('page-tasks').getByTestId('approval-card')).toHaveCount(0);
+    await page.getByTestId('nav-back').click();
+    await expect(workspace.getByTestId('assistant-message')).toContainText('was updated', { timeout: 15_000 });
+    expect(readFileSync(path.join(repo, 'greet.js'), 'utf8')).toContain("'hello'");
+    await expect(workspace.getByTestId('tool-activity')).toHaveCount(2);
+
+    // Review the change in Git.
+    await page.getByRole('button', { name: 'Project panel' }).click();
+    const panel = page.getByTestId('project-panel');
+    await panel.getByTestId('panel-tab-changes').click();
+    await panel.getByTestId('git-change').filter({ hasText: 'greet.js' }).click();
+    await expect(panel.getByTestId('diff-view')).toContainText("+export const greet = () => 'hello';");
+    await screenshot(page, '14-git-changes');
+
+    // Open the file in the editor, change it and save with Ctrl+S.
+    await panel.getByTestId('panel-tab-files').click();
+    await panel.getByTestId('file-node').filter({ hasText: 'greet.js' }).click();
+    const editor = page.getByTestId('editor');
+    await expect(editor.locator('.cm-content')).toContainText('hello');
+    // CodeMirror's own styles must survive the strict CSP (they live in a shadow root).
+    await expect(editor.locator('.cm-editor')).toHaveCSS('display', 'flex');
+    await editor.locator('.cm-content').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('// reviewed');
+    await page.keyboard.press('Control+s');
+    await expect(editor.getByRole('status')).toHaveText('Saved');
+    expect(readFileSync(path.join(repo, 'greet.js'), 'utf8')).toContain('// reviewed');
+    await screenshot(page, '15-editor');
+
+    // Unsaved text survives closing the editor and is not written by itself.
+    await page.keyboard.type(' draft');
+    await editor.getByRole('button', { name: 'Close editor' }).click();
+    await panel.getByTestId('file-node').filter({ hasText: 'greet.js' }).click();
+    await expect(editor.locator('.cm-content')).toContainText('// reviewed draft');
+    await expect(editor.getByRole('status')).toHaveText('Unsaved changes restored');
+    expect(readFileSync(path.join(repo, 'greet.js'), 'utf8')).not.toContain('draft');
+    await editor.getByRole('button', { name: 'Close editor' }).click();
+
+    // Run a command in the project's terminal.
+    await panel.getByTestId('panel-tab-terminal').click();
+    await panel.getByTestId('terminal-input').fill('Get-Content greet.js');
+    await panel.getByTestId('terminal-input').press('Enter');
+    await expect(panel.getByTestId('terminal-output')).toContainText('// reviewed', { timeout: 30_000 });
+    await expect(panel.getByTestId('terminal-output')).toContainText('Exit 0', { timeout: 30_000 });
+    await screenshot(page, '16-terminal');
+
+    // Project instructions are saved; repository instruction files are listed.
+    await panel.getByTestId('panel-tab-project').click();
+    await panel.getByTestId('project-instructions').fill('Use plain JavaScript.');
+    await panel.getByRole('button', { name: 'Save instructions' }).click();
+    await expect(panel.getByRole('status')).toHaveText('Saved');
+    await expect(panel.getByRole('button', { name: 'AGENTS.md' })).toBeVisible();
+    await screenshot(page, '17-project-instructions');
   } finally {
     await app.close();
   }
