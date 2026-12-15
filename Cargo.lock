@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "copilops-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "schemars",
  "serde",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "copilops-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "copilops-protocol",
