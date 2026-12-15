@@ -47,6 +47,12 @@ pub mod commands {
     pub const FILE_WRITE: &str = "file.write";
     pub const TERMINAL_RUN: &str = "terminal.run";
     pub const TERMINAL_CANCEL: &str = "terminal.cancel";
+    pub const AGENT_LIST: &str = "agent.list";
+    pub const EXECUTION_LIST: &str = "execution.list";
+    pub const TASK_LIST: &str = "task.list";
+    pub const TASK_CREATE: &str = "task.create";
+    pub const TASK_START: &str = "task.start";
+    pub const TASK_CANCEL: &str = "task.cancel";
 
     /// Every command the runtime accepts.
     pub const ALL: &[&str] = &[
@@ -76,6 +82,12 @@ pub mod commands {
         FILE_WRITE,
         TERMINAL_RUN,
         TERMINAL_CANCEL,
+        AGENT_LIST,
+        EXECUTION_LIST,
+        TASK_LIST,
+        TASK_CREATE,
+        TASK_START,
+        TASK_CANCEL,
     ];
 
     /// Commands the renderer may send. Lifecycle commands are reserved for the
@@ -105,6 +117,12 @@ pub mod commands {
         FILE_WRITE,
         TERMINAL_RUN,
         TERMINAL_CANCEL,
+        AGENT_LIST,
+        EXECUTION_LIST,
+        TASK_LIST,
+        TASK_CREATE,
+        TASK_START,
+        TASK_CANCEL,
     ];
 }
 
@@ -139,6 +157,10 @@ pub mod events {
     pub const TERMINAL_OUTPUT: &str = "terminal.output";
     /// Ephemeral: a terminal command ended.
     pub const TERMINAL_EXITED: &str = "terminal.exited";
+    /// Persisted: a task was created or changed.
+    pub const TASK_UPDATED: &str = "task.updated";
+    /// Ephemeral: an agent execution started, changed state or ended.
+    pub const EXECUTION_UPDATED: &str = "execution.updated";
 
     pub const ALL: &[&str] = &[
         RUNTIME_STATUS_CHANGED,
@@ -157,6 +179,8 @@ pub mod events {
         PROJECT_FILES_CHANGED,
         TERMINAL_OUTPUT,
         TERMINAL_EXITED,
+        TASK_UPDATED,
+        EXECUTION_UPDATED,
     ];
 }
 
@@ -509,6 +533,10 @@ pub struct Conversation {
     pub title: String,
     pub session_type: SessionType,
     pub model: Option<String>,
+    /// The agent that answers in this conversation.
+    pub agent_id: String,
+    /// Set when this is an agent's working conversation for a delegated task.
+    pub task_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -679,6 +707,8 @@ pub struct ToolActivity {
     pub approval_id: Option<String>,
     /// Unified diff of a proposed or applied file change.
     pub diff: Option<String>,
+    /// Markdown shown for review when there is no diff (e.g. a task plan).
+    pub details: Option<String>,
 }
 
 /// `conversation.tool_activity` payload.
@@ -719,6 +749,9 @@ pub struct Approval {
     pub title: String,
     pub path: Option<String>,
     pub diff: Option<String>,
+    pub details: Option<String>,
+    /// Display name of the agent that asks.
+    pub agent_name: String,
     pub risk_level: RiskLevel,
     pub status: ApprovalStatus,
     pub created_at: String,
@@ -936,6 +969,161 @@ pub struct TerminalExitedPayload {
     pub cancelled: bool,
 }
 
+// ---------------------------------------------------------------------------
+// Agents, tasks and executions
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentDefinition {
+    pub id: String,
+    pub version: u32,
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    pub model: Option<String>,
+    /// Tools the runtime allows this agent (enforced, not advisory).
+    pub tools: Vec<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentListResult {
+    pub agents: Vec<AgentDefinition>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Backlog,
+    Ready,
+    InProgress,
+    Review,
+    Testing,
+    Approval,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Task {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub status: TaskStatus,
+    pub priority: i32,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub acceptance_criteria: Vec<String>,
+    /// Ids of the tasks that must be done first.
+    pub depends_on: Vec<String>,
+    /// Starts on its own once every prerequisite is done.
+    pub auto_start: bool,
+    /// The conversation whose agent delegated this task.
+    pub parent_conversation_id: Option<String>,
+    /// The agent's working conversation (latest attempt).
+    pub conversation_id: Option<String>,
+    pub attempts: u32,
+    /// The agent's final report.
+    pub result: Option<String>,
+    pub error: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskListRequest {
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskListResult {
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskCreateRequest {
+    pub project_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub agent_id: String,
+    #[serde(default)]
+    pub acceptance_criteria: Vec<String>,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    /// Queue it now (it still waits for its prerequisites).
+    #[serde(default)]
+    pub start: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRequest {
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TaskResult {
+    pub task: Task,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionStatus {
+    Created,
+    Queued,
+    Starting,
+    Running,
+    WaitingForApproval,
+    Paused,
+    Validating,
+    Succeeded,
+    Failed,
+    Cancelled,
+    TimedOut,
+}
+
+/// One agent run (a turn of a Code conversation).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Execution {
+    pub id: String,
+    pub project_id: String,
+    pub conversation_id: Option<String>,
+    pub title: String,
+    pub task_id: Option<String>,
+    pub parent_execution_id: Option<String>,
+    pub agent_id: String,
+    pub agent_name: String,
+    pub provider: String,
+    pub status: ExecutionStatus,
+    pub tool_calls: u32,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionListRequest {
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// Most recent first; default 50, at most 200.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ExecutionListResult {
+    pub executions: Vec<Execution>,
+}
+
 /// Bundle of every protocol type, used only to export one JSON Schema document
 /// from which TypeScript types are generated.
 #[derive(JsonSchema)]
@@ -999,6 +1187,14 @@ pub struct ProtocolTypes {
     terminal_cancel_request: TerminalCancelRequest,
     terminal_output_payload: TerminalOutputPayload,
     terminal_exited_payload: TerminalExitedPayload,
+    agent_list_result: AgentListResult,
+    task_list_request: TaskListRequest,
+    task_list_result: TaskListResult,
+    task_create_request: TaskCreateRequest,
+    task_request: TaskRequest,
+    task_result: TaskResult,
+    execution_list_request: ExecutionListRequest,
+    execution_list_result: ExecutionListResult,
 }
 
 /// Machine-readable description of the protocol for code generation.

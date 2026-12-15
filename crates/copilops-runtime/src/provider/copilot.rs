@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, mpsc};
@@ -60,6 +61,7 @@ struct Live {
 struct SessionEntry {
     session: Arc<Session>,
     model: String,
+    tools_in_flight: Arc<AtomicUsize>,
 }
 
 pub struct CopilotProvider {
@@ -107,11 +109,29 @@ impl SessionHooks for ToolGate {
 struct ToolBridge {
     executor: Arc<dyn ToolExecutor>,
     conversation_id: String,
+    in_flight: Arc<AtomicUsize>,
+}
+
+/// Counts a tool call for as long as it runs, even if it is dropped midway.
+struct InFlight(Arc<AtomicUsize>);
+
+impl InFlight {
+    fn start(counter: &Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(counter))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
 impl ToolHandler for ToolBridge {
     async fn call(&self, invocation: ToolInvocation) -> Result<ToolResult, copilot_sdk::Error> {
+        let _running = InFlight::start(&self.in_flight);
         let output = self
             .executor
             .execute(ToolCall {
@@ -130,7 +150,7 @@ impl ToolHandler for ToolBridge {
 }
 
 /// The SDK tool definitions and allowlist for a turn (empty for Work).
-fn session_tools(request: &TurnRequest) -> (Vec<Tool>, Vec<String>) {
+fn session_tools(request: &TurnRequest, in_flight: &Arc<AtomicUsize>) -> (Vec<Tool>, Vec<String>) {
     let Some(executor) = &request.tools else {
         return (Vec::new(), Vec::new());
     };
@@ -146,6 +166,7 @@ fn session_tools(request: &TurnRequest) -> (Vec<Tool>, Vec<String>) {
                 .with_handler(Arc::new(ToolBridge {
                     executor: Arc::clone(executor),
                     conversation_id: request.conversation_id.clone(),
+                    in_flight: Arc::clone(in_flight),
                 }))
         })
         .collect();
@@ -356,8 +377,11 @@ impl CopilotProvider {
         }
     }
 
-    fn session_options(request: &TurnRequest) -> CreateSessionOptions {
-        let (tools, names) = session_tools(request);
+    fn session_options(
+        request: &TurnRequest,
+        in_flight: &Arc<AtomicUsize>,
+    ) -> CreateSessionOptions {
+        let (tools, names) = session_tools(request, in_flight);
         let mut options = CreateSessionOptions::default()
             .with_model(request.model.clone())
             .with_working_directory(request.working_directory.clone())
@@ -384,7 +408,7 @@ impl CopilotProvider {
         &self,
         client: &Client,
         request: &TurnRequest,
-    ) -> Result<(Arc<Session>, bool), String> {
+    ) -> Result<(Arc<Session>, bool, Arc<AtomicUsize>), String> {
         let mut sessions = self.sessions.lock().await;
         if let Some(entry) = sessions.get_mut(&request.conversation_id) {
             if entry.model != request.model {
@@ -395,12 +419,17 @@ impl CopilotProvider {
                     .map_err(|e| format!("Could not switch model: {e}"))?;
                 entry.model = request.model.clone();
             }
-            return Ok((Arc::clone(&entry.session), false));
+            return Ok((
+                Arc::clone(&entry.session),
+                false,
+                Arc::clone(&entry.tools_in_flight),
+            ));
         }
+        let in_flight = &Arc::new(AtomicUsize::new(0));
         let mut created = false;
         let session = match &request.provider_session_id {
             Some(id) => {
-                let (tools, names) = session_tools(request);
+                let (tools, names) = session_tools(request, in_flight);
                 let mut resume = ResumeSessionOptions::new(SessionId::new(id.clone()))
                     .with_model(request.model.clone())
                     .with_working_directory(request.working_directory.clone())
@@ -425,7 +454,7 @@ impl CopilotProvider {
                         tracing::warn!(error = %e, "could not resume Copilot session; starting a new one");
                         created = true;
                         client
-                            .create_session(Self::session_options(request))
+                            .create_session(Self::session_options(request, in_flight))
                             .await
                             .map_err(|e| e.to_string())?
                     }
@@ -434,7 +463,7 @@ impl CopilotProvider {
             None => {
                 created = true;
                 client
-                    .create_session(Self::session_options(request))
+                    .create_session(Self::session_options(request, in_flight))
                     .await
                     .map_err(|e| e.to_string())?
             }
@@ -445,9 +474,10 @@ impl CopilotProvider {
             SessionEntry {
                 session: Arc::clone(&session),
                 model: request.model.clone(),
+                tools_in_flight: Arc::clone(in_flight),
             },
         );
-        Ok((session, created))
+        Ok((session, created, Arc::clone(in_flight)))
     }
 }
 
@@ -511,7 +541,7 @@ impl ChatProvider for CopilotProvider {
 
     async fn start_turn(&self, request: TurnRequest) -> Result<mpsc::Receiver<TurnEvent>, String> {
         let client = self.client().await?;
-        let (session, created) = self.session_for(&client, &request).await?;
+        let (session, created, tools_in_flight) = self.session_for(&client, &request).await?;
         let mut events = session.subscribe();
         let agent_mode = match request.execution_mode {
             ExecutionMode::Ask => AgentMode::Interactive,
@@ -533,6 +563,9 @@ impl ChatProvider for CopilotProvider {
             let mut error: Option<String> = None;
             let ending = loop {
                 let event = match tokio::time::timeout(TURN_IDLE_TIMEOUT, events.recv()).await {
+                    // Silence is expected while a tool runs: it may be waiting for the
+                    // user's review or for other agents.
+                    Err(_) if tools_in_flight.load(Ordering::SeqCst) > 0 => continue,
                     Err(_) => break TurnEvent::Failed("Copilot did not respond in time.".into()),
                     Ok(Err(_)) => {
                         break TurnEvent::Failed("The Copilot session closed unexpectedly.".into());
@@ -598,6 +631,13 @@ impl ChatProvider for CopilotProvider {
             && let Err(e) = session.abort().await
         {
             tracing::warn!(error = %e, "Copilot abort failed");
+        }
+    }
+
+    async fn release(&self, conversation_id: &str) {
+        let entry = self.sessions.lock().await.remove(conversation_id);
+        if let Some(entry) = entry {
+            let _ = tokio::time::timeout(Duration::from_secs(5), entry.session.disconnect()).await;
         }
     }
 

@@ -8,7 +8,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
 const CONVERSATION_COLUMNS: &str =
-    "id, project_id, title, session_type, model, created_at, updated_at";
+    "id, project_id, title, session_type, model, created_at, updated_at,
+     COALESCE(agent_definition_id, 'copilot-chat'), task_id";
 
 pub fn session_type_str(session_type: SessionType) -> &'static str {
     match session_type {
@@ -31,13 +32,16 @@ fn conversation_from_row(r: &Row<'_>) -> rusqlite::Result<Conversation> {
         model: r.get(4)?,
         created_at: r.get(5)?,
         updated_at: r.get(6)?,
+        agent_id: r.get(7)?,
+        task_id: r.get(8)?,
     })
 }
 
 pub fn insert(conn: &Connection, c: &Conversation, provider: &str) -> AppResult<()> {
     conn.execute(
-        "INSERT INTO conversation (id, project_id, title, session_type, model, provider, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO conversation (id, project_id, title, session_type, model, provider, created_at, updated_at,
+                                   agent_definition_id, task_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             c.id,
             c.project_id,
@@ -46,7 +50,9 @@ pub fn insert(conn: &Connection, c: &Conversation, provider: &str) -> AppResult<
             c.model,
             provider,
             c.created_at,
-            c.updated_at
+            c.updated_at,
+            c.agent_id,
+            c.task_id
         ],
     )?;
     Ok(())
@@ -72,7 +78,7 @@ pub fn list(
 ) -> AppResult<Vec<Conversation>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {CONVERSATION_COLUMNS} FROM conversation
-         WHERE archived_at IS NULL
+         WHERE archived_at IS NULL AND task_id IS NULL
            AND (?1 IS NULL OR project_id = ?1)
            AND (?2 IS NULL OR session_type = ?2)
          ORDER BY updated_at DESC, id DESC LIMIT ?3"

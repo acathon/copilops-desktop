@@ -18,6 +18,7 @@ import {
   WarningIcon,
 } from './icons';
 import { Menu, type MenuItem } from './Menu';
+import { TaskBanner } from './TasksPage';
 import { Transcript } from './Transcript';
 import { type ComposerState, useComposer } from './useComposer';
 import styles from './ChatSurface.module.css';
@@ -257,6 +258,7 @@ function ConversationView({
 
   return (
     <div className={styles.conversation} data-testid="conversation">
+      {conversation?.task_id ? <TaskBanner taskId={conversation.task_id} /> : null}
       {view?.loaded ? (
         <Transcript
           messages={view.messages}

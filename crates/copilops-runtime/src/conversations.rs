@@ -3,21 +3,27 @@
 
 use crate::api::EventSink;
 use crate::error::{AppError, AppResult};
-use crate::persistence::{Database, conversations as repo, events, projects, settings};
+use crate::persistence::{
+    Database, agent_work::CHAT_AGENT_ID, conversations as repo, events, orchestration, projects,
+    settings,
+};
 use crate::provider::{ChatProvider, DEFAULT_MODEL, ToolExecutor, TurnEvent, TurnRequest};
 use crate::time::{new_id, now_rfc3339};
-use crate::tools::{self, ToolService};
+use crate::tools::{self, ToolService, TurnEnd, TurnStart};
 use crate::validation;
 use copilops_protocol::{
     Conversation, ConversationCreateRequest, ConversationGetResult, ConversationListRequest,
     ConversationListResult, EventEnvelope, ExecutionMode, Message, MessageAddedPayload,
     MessageDeltaPayload, MessageRole, MessageStatus, Project, SendMessageRequest,
-    SendMessageResult, SessionType, StreamingTurn, TurnFinishedPayload, events as event_types,
+    SendMessageResult, SessionType, StreamingTurn, Task, TurnFinishedPayload,
+    events as event_types,
 };
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::{oneshot, watch};
 
 pub const DEFAULT_TITLE: &str = "New conversation";
 /// Per-project setting holding the user's instructions for the agent.
@@ -134,9 +140,39 @@ fn compose_prompt(content: &str, files: &[AttachedFile]) -> String {
     prompt
 }
 
+/// After a stop request the provider gets this long to wind down; then the turn
+/// is closed without it.
+const CANCEL_GRACE: Duration = Duration::from_secs(10);
+
 struct ActiveTurn {
     turn_id: String,
     content: String,
+    cancel: watch::Sender<bool>,
+}
+
+/// How a turn ended, for the orchestrator.
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    pub status: MessageStatus,
+    pub content: String,
+    pub error: Option<String>,
+    /// The agent reported that it cannot complete its task.
+    pub blocked: Option<String>,
+}
+
+/// Extra context for a turn that runs a delegated task.
+#[derive(Default)]
+pub struct TurnOptions {
+    pub parent_execution_id: Option<String>,
+    pub done: Option<oneshot::Sender<TurnOutcome>>,
+}
+
+/// Resolves `CANCEL_GRACE` after a stop request; never without one.
+async fn cancel_deadline(mut cancelled: watch::Receiver<bool>) {
+    if cancelled.wait_for(|c| *c).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+    tokio::time::sleep(CANCEL_GRACE).await;
 }
 
 #[derive(Clone)]
@@ -259,9 +295,40 @@ impl ConversationService {
             title,
             session_type,
             model: None,
+            agent_id: CHAT_AGENT_ID.to_string(),
+            task_id: None,
             created_at: now.clone(),
             updated_at: now,
         };
+        self.store_new(conversation).await
+    }
+
+    /// The working conversation of an agent for a delegated task.
+    pub async fn create_for_task(
+        &self,
+        task: &Task,
+        model: Option<String>,
+    ) -> AppResult<(Conversation, EventEnvelope)> {
+        self.project_dir(&task.project_id).await?;
+        let now = now_rfc3339();
+        self.store_new(Conversation {
+            id: new_id(),
+            project_id: Some(task.project_id.clone()),
+            title: title_from(&task.title),
+            session_type: SessionType::Code,
+            model,
+            agent_id: task.agent_id.clone(),
+            task_id: Some(task.id.clone()),
+            created_at: now.clone(),
+            updated_at: now,
+        })
+        .await
+    }
+
+    async fn store_new(
+        &self,
+        conversation: Conversation,
+    ) -> AppResult<(Conversation, EventEnvelope)> {
         let provider = self.provider.name();
         let stored = conversation.clone();
         let event = self
@@ -332,6 +399,15 @@ impl ConversationService {
         &self,
         request: SendMessageRequest,
     ) -> AppResult<(SendMessageResult, Vec<EventEnvelope>)> {
+        self.send_turn(request, TurnOptions::default()).await
+    }
+
+    /// Like `send`, with the context of a delegated task.
+    pub async fn send_turn(
+        &self,
+        request: SendMessageRequest,
+        options: TurnOptions,
+    ) -> AppResult<(SendMessageResult, Vec<EventEnvelope>)> {
         let content = request.content.trim().to_string();
         if content.is_empty() {
             return Err(AppError::validation("content", "must not be empty"));
@@ -387,6 +463,7 @@ impl ConversationService {
         validate_model(&model)?;
 
         let turn_id = new_id();
+        let (cancel, cancelled) = watch::channel(false);
         {
             let mut active = self
                 .active
@@ -403,34 +480,30 @@ impl ConversationService {
                 ActiveTurn {
                     turn_id: turn_id.clone(),
                     content: String::new(),
+                    cancel,
                 },
             );
         }
         let (tools, instructions): (Option<Arc<dyn ToolExecutor>>, Option<String>) = match &project
         {
-            Some(project) => {
-                if let Err(e) = self
-                    .tools
-                    .begin_turn(
-                        &project.id,
-                        &conversation.id,
-                        &turn_id,
-                        &working_directory,
-                        self.provider.name(),
-                    )
-                    .await
-                {
+            Some(project) => match self
+                .begin_code_turn(
+                    project,
+                    &conversation,
+                    &turn_id,
+                    &working_directory,
+                    &options,
+                )
+                .await
+            {
+                Ok((tools, instructions)) => (Some(tools), Some(instructions)),
+                Err(e) => {
                     if let Ok(mut active) = self.active.lock() {
                         active.remove(&conversation.id);
                     }
                     return Err(e);
                 }
-                let user = self.user_instructions(&project.id).await;
-                (
-                    Some(Arc::new(self.tools.clone())),
-                    Some(tools::code_instructions(&project.name, user.as_deref())),
-                )
-            }
+            },
             None => (None, None),
         };
 
@@ -527,7 +600,15 @@ impl ConversationService {
         let turn = turn_id.clone();
         tokio::spawn(async move {
             service
-                .run_turn(updated, project_id, turn, model, request)
+                .run_turn(
+                    updated,
+                    project_id,
+                    turn,
+                    model,
+                    request,
+                    cancelled,
+                    options.done,
+                )
                 .await
         });
         Ok((
@@ -539,13 +620,62 @@ impl ConversationService {
         ))
     }
 
+    /// Opens the execution record of a Code turn and prepares its tools and
+    /// instructions for the conversation's agent.
+    async fn begin_code_turn(
+        &self,
+        project: &Project,
+        conversation: &Conversation,
+        turn_id: &str,
+        root: &Path,
+        options: &TurnOptions,
+    ) -> AppResult<(Arc<dyn ToolExecutor>, String)> {
+        let agent_id = conversation.agent_id.clone();
+        let agent = self
+            .db
+            .call(move |conn| orchestration::agent(conn, &agent_id))
+            .await?
+            .filter(|a| a.enabled)
+            .ok_or_else(|| {
+                AppError::conflict("agent.unavailable", "This agent is not available any more")
+            })?;
+        self.tools
+            .begin_turn(TurnStart {
+                project_id: &project.id,
+                conversation_id: &conversation.id,
+                turn_id,
+                root,
+                provider: self.provider.name(),
+                agent: &agent,
+                task_id: conversation.task_id.as_deref(),
+                parent_execution_id: options.parent_execution_id.as_deref(),
+            })
+            .await?;
+        let allowed = ToolService::allowed_tools(&agent, conversation.task_id.is_some());
+        let user = self.user_instructions(&project.id).await;
+        let role = (agent.id != CHAT_AGENT_ID).then_some(&agent);
+        Ok((
+            self.tools.scoped(allowed),
+            tools::code_instructions(&project.name, role, user.as_deref()),
+        ))
+    }
+
+    /// Frees the provider session of a conversation that is finished for now.
+    pub async fn release(&self, conversation_id: &str) {
+        self.provider.release(conversation_id).await;
+    }
+
     pub async fn cancel(&self, conversation_id: &str) -> AppResult<()> {
         self.conversation(conversation_id).await?;
         let in_progress = self
             .active
             .lock()
             .map_err(|_| AppError::internal("turns", "mutex poisoned"))?
-            .contains_key(conversation_id);
+            .get(conversation_id)
+            .is_some_and(|turn| {
+                turn.cancel.send_replace(true);
+                true
+            });
         if in_progress {
             self.provider.cancel(conversation_id).await;
             self.tools.cancel_pending(conversation_id).await;
@@ -553,6 +683,7 @@ impl ConversationService {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_turn(
         &self,
         conversation: Conversation,
@@ -560,14 +691,38 @@ impl ConversationService {
         turn_id: String,
         model: String,
         request: TurnRequest,
+        cancelled: watch::Receiver<bool>,
+        done: Option<oneshot::Sender<TurnOutcome>>,
     ) {
         let conversation_id = conversation.id.clone();
-        let (status, content, error) = match self.provider.start_turn(request).await {
-            Err(message) => (MessageStatus::Failed, String::new(), Some(message)),
-            Ok(mut rx) => {
+        let mut gone = Box::pin(cancel_deadline(cancelled.clone()));
+        let started = tokio::select! {
+            started = self.provider.start_turn(request) => Some(started),
+            () = &mut gone => None,
+        };
+        let (status, content, error) = match started {
+            None => (MessageStatus::Cancelled, String::new(), None),
+            Some(Err(message)) => (MessageStatus::Failed, String::new(), Some(message)),
+            Some(Ok(mut rx)) => {
+                // A stop that arrived while the turn was starting had nothing to stop yet.
+                if *cancelled.borrow() {
+                    self.provider.cancel(&conversation_id).await;
+                }
                 let mut partial = String::new();
                 let mut end = None;
-                while let Some(event) = rx.recv().await {
+                loop {
+                    let event = tokio::select! {
+                        event = rx.recv() => match event {
+                            Some(event) => event,
+                            None => break,
+                        },
+                        () = &mut gone => {
+                            // The provider ignored the stop: drop its session, the
+                            // next message resumes from the stored one.
+                            self.provider.release(&conversation_id).await;
+                            TurnEvent::Cancelled
+                        }
+                    };
                     match event {
                         TurnEvent::SessionBound(session_id) => {
                             let id = conversation_id.clone();
@@ -631,12 +786,12 @@ impl ConversationService {
             }
         };
 
-        let activity = if project_id.is_some() {
+        let TurnEnd { activity, blocked } = if project_id.is_some() {
             self.tools
                 .end_turn(&conversation_id, status, error.as_deref())
                 .await
         } else {
-            Vec::new()
+            TurnEnd::default()
         };
         let now = now_rfc3339();
         let mut assistant = Message {
@@ -692,6 +847,12 @@ impl ConversationService {
             }
             Err(e) => tracing::error!(error = %e, "could not store the assistant message"),
         }
+        let outcome = TurnOutcome {
+            status: assistant.status,
+            content: assistant.content,
+            error: error.clone(),
+            blocked,
+        };
         let finished = TurnFinishedPayload {
             conversation_id,
             turn_id,
@@ -705,6 +866,9 @@ impl ConversationService {
                 serde_json::to_value(finished).unwrap_or_default(),
             ))
             .await;
+        if let Some(done) = done {
+            let _ = done.send(outcome);
+        }
     }
 }
 

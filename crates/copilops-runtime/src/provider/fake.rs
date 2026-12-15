@@ -16,7 +16,11 @@ use tokio::sync::mpsc;
 /// tools through the runtime, so tests exercise the real tool path.
 pub fn tool_directives(prompt: &str) -> Vec<(String, Value)> {
     let mut found = Vec::new();
-    let mut rest = prompt;
+    // Reports of earlier tasks quote their directives: those ran already.
+    let mut rest = prompt
+        .split(crate::orchestrator::EARLIER_RESULTS)
+        .next()
+        .unwrap_or_default();
     while let Some(start) = rest.find("[tool ") {
         let after = &rest[start + 6..];
         let Some(space) = after.find(' ') else { break };
@@ -100,8 +104,10 @@ impl ChatProvider for FakeProvider {
             }
             let delay = if request.prompt.contains("[slow]") {
                 300
+            } else if request.prompt.contains("[steady]") {
+                40
             } else {
-                15
+                5
             };
             let mode = match request.execution_mode {
                 ExecutionMode::Plan => "[plan] ",

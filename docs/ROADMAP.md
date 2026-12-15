@@ -72,7 +72,7 @@ Exit: user can complete a basic repository-aware coding task with reviewable cha
 - Subagent tracking.
 - Concurrency and cancellation.
 
-Exit: multiple real agent executions are scheduled and observable.
+Exit: multiple real agent executions are scheduled and observable. **Met 2026-12-15** — see `PHASE4_REPORT.md`.
 
 ## Phase 5 — Harness and isolation
 - Policy engine.

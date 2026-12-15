@@ -13,20 +13,21 @@
 
 use crate::api::EventSink;
 use crate::error::{AppError, AppResult};
-use crate::persistence::{Database, agent_work, events};
+use crate::persistence::{Database, agent_work, events, orchestration};
 use crate::provider::{ToolCall, ToolExecutor, ToolOutput, ToolSpec};
-use crate::time::new_id;
+use crate::time::{format_rfc3339, new_id};
 use crate::validation;
 use crate::workspace::{self, Actor, DEFAULT_READ_LINES, ProjectFs, git, unified_diff};
 use async_trait::async_trait;
 use copilops_protocol::{
-    ActivityStatus, Approval, ApprovalDecision, ApprovalStatus, EventEnvelope, FilesChangedPayload,
-    MessageStatus, RiskLevel, ToolActivity, ToolActivityPayload, events as event_types,
+    ActivityStatus, AgentDefinition, Approval, ApprovalDecision, ApprovalStatus, EventEnvelope,
+    FilesChangedPayload, MessageStatus, RiskLevel, ToolActivity, ToolActivityPayload,
+    events as event_types,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
@@ -46,7 +47,13 @@ pub const TOOL_NAMES: &[&str] = &[
     "project_git_diff",
     "project_edit_file",
     "project_create_file",
+    "project_plan_tasks",
+    "project_wait_for_tasks",
+    "project_report_blocked",
 ];
+/// Tools only the top-level agent of a conversation may have: delegated agents
+/// cannot delegate further.
+const DELEGATION_TOOLS: &[&str] = &["project_plan_tasks", "project_wait_for_tasks"];
 
 pub fn tool_specs() -> Vec<ToolSpec> {
     let path = |description: &str| json!({ "type": "string", "description": description });
@@ -129,17 +136,72 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "required": ["path", "content"]
             }),
         },
+        ToolSpec {
+            name: "project_plan_tasks",
+            description: "Propose splitting larger work into tasks for specialized agents. The user reviews the plan; approved tasks start on their own as soon as their prerequisites are done. Use it only when the work really has separate parts.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "One sentence: what the plan achieves." },
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 12,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "key": { "type": "string", "description": "Short unique key, used in depends_on." },
+                                "title": { "type": "string" },
+                                "description": { "type": "string", "description": "Everything the agent needs: it does not see this conversation." },
+                                "agent": {
+                                    "type": "string",
+                                    "enum": ["architect", "backend-engineer", "frontend-engineer", "database-engineer", "qa-engineer", "security-reviewer", "code-reviewer", "devops-engineer", "research-agent", "documentation-agent"]
+                                },
+                                "depends_on": { "type": "array", "items": { "type": "string" } },
+                                "acceptance_criteria": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["key", "title", "description", "agent"]
+                        }
+                    }
+                },
+                "required": ["goal", "tasks"]
+            }),
+        },
+        ToolSpec {
+            name: "project_wait_for_tasks",
+            description: "Wait until the tasks planned in this conversation have finished and return each agent's report.",
+            parameters: json!({ "type": "object", "properties": {} }),
+        },
+        ToolSpec {
+            name: "project_report_blocked",
+            description: "Report that the assigned task cannot be completed, and why. The task is marked as failed.",
+            parameters: json!({
+                "type": "object",
+                "properties": { "reason": { "type": "string" } },
+                "required": ["reason"]
+            }),
+        },
     ]
 }
 
 /// The system instructions for a Code conversation.
-pub fn code_instructions(project_name: &str, user_instructions: Option<&str>) -> String {
+pub fn code_instructions(
+    project_name: &str,
+    role: Option<&AgentDefinition>,
+    user_instructions: Option<&str>,
+) -> String {
     let mut text = format!(
         "You are working in the project \"{project_name}\" through CopilOps Desktop. Use the project_* tools to \
          explore and change it; paths are relative to the project folder. Read a file before you edit it. \
          project_edit_file replaces one exact, unique snippet. The user reviews every edit and new file before it \
          is applied, so say what you change and why. You cannot run commands or reach anything outside the project."
     );
+    if let Some(role) = role {
+        text.push_str(&format!(
+            "\n\nYour role: {}. {}",
+            role.name, role.instructions
+        ));
+    }
     if let Some(extra) = user_instructions.map(str::trim).filter(|s| !s.is_empty()) {
         text.push_str("\n\nInstructions from the user for this project:\n");
         text.push_str(extra);
@@ -151,8 +213,84 @@ struct TurnScope {
     project_id: String,
     turn_id: String,
     execution_id: String,
+    agent_id: String,
+    agent_name: String,
+    /// Tools this agent may use; anything else is refused whatever the model asks.
+    allowed: Vec<String>,
     fs: ProjectFs,
     activity: Vec<ToolActivity>,
+    blocked: Option<String>,
+}
+
+/// What a turn runs as.
+pub struct TurnStart<'a> {
+    pub project_id: &'a str,
+    pub conversation_id: &'a str,
+    pub turn_id: &'a str,
+    pub root: &'a Path,
+    pub provider: &'a str,
+    pub agent: &'a AgentDefinition,
+    pub task_id: Option<&'a str>,
+    pub parent_execution_id: Option<&'a str>,
+}
+
+/// What a finished turn leaves behind.
+#[derive(Default)]
+pub struct TurnEnd {
+    pub activity: Vec<ToolActivity>,
+    /// Set when the agent reported that it cannot complete its task.
+    pub blocked: Option<String>,
+}
+
+/// Creates and tracks delegated tasks (implemented by the orchestrator).
+#[async_trait]
+pub trait TaskAuthority: Send + Sync {
+    /// Validates a proposed plan and describes it for the user (Markdown).
+    async fn check_plan(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        plan: &Value,
+    ) -> AppResult<String>;
+    /// Creates the approved plan's tasks; returns the text for the agent.
+    async fn accept_plan(
+        &self,
+        project_id: &str,
+        conversation_id: &str,
+        execution_id: &str,
+        plan: &Value,
+    ) -> AppResult<String>;
+    /// Resolves when no task of the conversation can make progress any more.
+    async fn wait_for_tasks(&self, conversation_id: &str) -> AppResult<String>;
+}
+
+/// The running turn a tool call belongs to.
+#[derive(Clone)]
+struct CallContext {
+    invocation_id: String,
+    project_id: String,
+    execution_id: String,
+    agent_id: String,
+    agent_name: String,
+    fs: ProjectFs,
+}
+
+/// An operation shown to the user for a decision.
+struct Proposal {
+    title: String,
+    path: Option<String>,
+    diff: Option<String>,
+    details: Option<String>,
+    operation_hash: String,
+    risk: RiskLevel,
+    arguments: Value,
+}
+
+enum Answer {
+    Approved,
+    Rejected,
+    Cancelled,
+    Expired,
 }
 
 struct Waiter {
@@ -171,6 +309,7 @@ pub struct ToolService {
     db: Database,
     sink: EventSink,
     state: Arc<Mutex<State>>,
+    tasks: Arc<OnceLock<Arc<dyn TaskAuthority>>>,
 }
 
 fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -217,6 +356,8 @@ fn title_for(name: &str, args: &Value) -> String {
             Some(p) => format!("View Git diff of {p}"),
             None => "View Git diff".into(),
         },
+        "project_wait_for_tasks" => "Wait for delegated tasks".into(),
+        "project_report_blocked" => "Report a blocker".into(),
         "project_edit_file" => format!("Edit {}", path.unwrap_or("a file")),
         "project_create_file" => format!("Create {}", path.unwrap_or("a file")),
         other => format!("Use {other}"),
@@ -427,7 +568,35 @@ impl ToolService {
             db,
             sink,
             state: Arc::new(Mutex::new(State::default())),
+            tasks: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Connects the orchestrator (created after this service).
+    pub fn set_task_authority(&self, authority: Arc<dyn TaskAuthority>) {
+        let _ = self.tasks.set(authority);
+    }
+
+    /// The tools an agent may use in a turn. A delegated agent loses the
+    /// delegation tools, whatever its definition says, and can report a blocker.
+    pub fn allowed_tools(agent: &AgentDefinition, delegated: bool) -> Vec<String> {
+        TOOL_NAMES
+            .iter()
+            .filter(|name| match **name {
+                "project_report_blocked" => delegated,
+                name if DELEGATION_TOOLS.contains(&name) && delegated => false,
+                name => agent.tools.iter().any(|t| t == name),
+            })
+            .map(|name| (*name).to_string())
+            .collect()
+    }
+
+    /// The tool set handed to the provider for one turn.
+    pub fn scoped(&self, allowed: Vec<String>) -> Arc<dyn ToolExecutor> {
+        Arc::new(ScopedTools {
+            service: self.clone(),
+            allowed,
+        })
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -437,48 +606,60 @@ impl ToolService {
     }
 
     /// Starts recording a Code turn; returns the execution id.
-    pub async fn begin_turn(
-        &self,
-        project_id: &str,
-        conversation_id: &str,
-        turn_id: &str,
-        root: &Path,
-        provider: &str,
-    ) -> AppResult<String> {
-        let fs = ProjectFs::open(root)?;
+    pub async fn begin_turn(&self, start: TurnStart<'_>) -> AppResult<String> {
+        let fs = ProjectFs::open(start.root)?;
         let execution_id = new_id();
-        let scope = json!({ "project_root": fs.root().display().to_string(), "tools": TOOL_NAMES });
-        {
-            let (id, project, conversation, provider) = (
-                execution_id.clone(),
-                project_id.to_string(),
-                conversation_id.to_string(),
-                provider.to_string(),
-            );
-            self.db
-                .call(move |conn| {
-                    agent_work::insert_execution(
-                        conn,
-                        &id,
-                        &project,
-                        &conversation,
-                        &provider,
-                        &scope,
-                    )
-                })
-                .await?;
-        }
+        let allowed = Self::allowed_tools(start.agent, start.task_id.is_some());
+        let scope = json!({ "project_root": fs.root().display().to_string(), "tools": allowed });
+        let new = agent_work::NewExecution {
+            id: execution_id.clone(),
+            project_id: start.project_id.to_string(),
+            conversation_id: start.conversation_id.to_string(),
+            agent_id: start.agent.id.clone(),
+            agent_version: start.agent.version,
+            task_id: start.task_id.map(str::to_string),
+            parent_execution_id: start.parent_execution_id.map(str::to_string),
+            provider: start.provider.to_string(),
+            scope,
+        };
+        self.db
+            .call(move |conn| agent_work::insert_execution(conn, &new))
+            .await?;
         self.lock().turns.insert(
-            conversation_id.to_string(),
+            start.conversation_id.to_string(),
             TurnScope {
-                project_id: project_id.to_string(),
-                turn_id: turn_id.to_string(),
+                project_id: start.project_id.to_string(),
+                turn_id: start.turn_id.to_string(),
                 execution_id: execution_id.clone(),
+                agent_id: start.agent.id.clone(),
+                agent_name: start.agent.name.clone(),
+                allowed,
                 fs,
                 activity: Vec::new(),
+                blocked: None,
             },
         );
+        self.emit_execution(&execution_id).await;
         Ok(execution_id)
+    }
+
+    /// Announces the current state of an execution.
+    async fn emit_execution(&self, execution_id: &str) {
+        let id = execution_id.to_string();
+        if let Ok(Some(execution)) = self
+            .db
+            .call(move |conn| orchestration::execution(conn, &id))
+            .await
+        {
+            let project = execution.project_id.clone();
+            self.sink
+                .emit(&events::ephemeral(
+                    event_types::EXECUTION_UPDATED,
+                    Some(&project),
+                    json!({ "execution": execution }),
+                ))
+                .await;
+        }
     }
 
     /// Ends a turn: cancels its pending approvals, closes the execution and
@@ -488,11 +669,11 @@ impl ToolService {
         conversation_id: &str,
         status: MessageStatus,
         error: Option<&str>,
-    ) -> Vec<ToolActivity> {
+    ) -> TurnEnd {
         self.cancel_pending(conversation_id).await;
         let scope = self.lock().turns.remove(conversation_id);
         let Some(scope) = scope else {
-            return Vec::new();
+            return TurnEnd::default();
         };
         let execution_status = match status {
             MessageStatus::Complete => "succeeded",
@@ -509,7 +690,11 @@ impl ToolService {
         {
             tracing::warn!(error = %e, "could not finish execution");
         }
-        scope.activity
+        self.emit_execution(&scope.execution_id).await;
+        TurnEnd {
+            activity: scope.activity,
+            blocked: scope.blocked,
+        }
     }
 
     /// Cancels the conversation's pending approvals; the waiting tool calls
@@ -672,48 +857,24 @@ impl ToolService {
         Ok((approval, event))
     }
 
-    async fn run_change(
+    /// Asks the user to decide on `proposal` and waits for the answer.
+    async fn ask(
         &self,
         call: &ToolCall,
-        invocation_id: &str,
-        fs: ProjectFs,
-        project_id: String,
-        execution_id: String,
-        title: String,
-    ) -> ToolOutput {
-        let (name, args) = (call.name.clone(), call.arguments.clone());
-        let prepared = {
-            let fs = fs.clone();
-            tokio::task::spawn_blocking(move || prepare_change(&fs, &name, &args)).await
-        };
-        let change = match prepared {
-            Ok(Ok(change)) => change,
-            Ok(Err(e)) => {
-                return self
-                    .refuse(call, invocation_id, &execution_id, &title, e.message)
-                    .await;
-            }
-            Err(e) => {
-                return self
-                    .refuse(call, invocation_id, &execution_id, &title, e.to_string())
-                    .await;
-            }
-        };
-        let new_sha = workspace::sha256_hex(change.new_content.as_bytes());
-        let operation_hash = workspace::sha256_hex(
-            format!(
-                "{}\n{}\n{}\n{new_sha}",
-                call.name,
-                change.path,
-                change.original_sha.as_deref().unwrap_or("new")
-            )
-            .as_bytes(),
-        );
-        let display_diff = clip(change.diff.clone(), MAX_DISPLAY_DIFF);
+        ctx: &CallContext,
+        proposal: Proposal,
+    ) -> Result<(Answer, ToolActivity), ToolOutput> {
         let approval_id = new_id();
-        let expires_at = {
-            let expires = std::time::SystemTime::now() + APPROVAL_TIMEOUT;
-            crate::time::format_rfc3339(expires)
+        let expires_at = format_rfc3339(std::time::SystemTime::now() + APPROVAL_TIMEOUT);
+        let mut activity = ToolActivity {
+            id: ctx.invocation_id.clone(),
+            tool: call.name.clone(),
+            title: proposal.title.clone(),
+            status: ActivityStatus::AwaitingApproval,
+            detail: Some("Waiting for your review".into()),
+            approval_id: Some(approval_id.clone()),
+            diff: proposal.diff.clone(),
+            details: proposal.details.clone(),
         };
         let (tx, rx) = oneshot::channel();
         self.lock().waiters.insert(
@@ -724,39 +885,18 @@ impl ToolService {
             },
         );
         let stored = {
-            let (
-                approval_id,
-                invocation_id,
-                execution_id,
-                project_id,
-                conversation_id,
-                tool,
-                path,
-                diff,
-                title,
-                hash,
-            ) = (
-                approval_id.clone(),
-                invocation_id.to_string(),
-                execution_id.clone(),
-                project_id.clone(),
-                call.conversation_id.clone(),
-                call.name.clone(),
-                change.path.clone(),
-                display_diff.clone(),
-                title.clone(),
-                operation_hash.clone(),
-            );
+            let (ctx, approval_id) = (ctx.clone(), approval_id.clone());
+            let (conversation_id, tool) = (call.conversation_id.clone(), call.name.clone());
             self.db
                 .call(move |conn| {
                     let tx = conn.transaction()?;
                     agent_work::insert_tool_invocation(
                         &tx,
-                        &invocation_id,
-                        &execution_id,
+                        &ctx.invocation_id,
+                        &ctx.execution_id,
                         &tool,
-                        &json!({ "path": path }),
-                        &hash,
+                        &proposal.arguments,
+                        &proposal.operation_hash,
                         "awaiting_approval",
                         "approval_required",
                     )?;
@@ -764,33 +904,42 @@ impl ToolService {
                         &tx,
                         &agent_work::NewApproval {
                             id: &approval_id,
-                            project_id: &project_id,
+                            project_id: &ctx.project_id,
                             conversation_id: &conversation_id,
-                            execution_id: &execution_id,
-                            tool_invocation_id: &invocation_id,
-                            operation_hash: &hash,
+                            execution_id: &ctx.execution_id,
+                            tool_invocation_id: &ctx.invocation_id,
+                            operation_hash: &proposal.operation_hash,
                             tool: &tool,
-                            title: &title,
-                            path: Some(&path),
-                            diff: Some(&diff),
-                            risk: RiskLevel::Medium,
+                            title: &proposal.title,
+                            path: proposal.path.as_deref(),
+                            diff: proposal.diff.as_deref(),
+                            details: proposal.details.as_deref(),
+                            agent_name: &ctx.agent_name,
+                            risk: proposal.risk,
                             expires_at: &expires_at,
                         },
                     )?;
-                    agent_work::set_execution_status(&tx, &execution_id, "waiting_for_approval")?;
+                    agent_work::set_execution_status(
+                        &tx,
+                        &ctx.execution_id,
+                        "waiting_for_approval",
+                    )?;
                     agent_work::audit(
                         &tx,
-                        Some(&project_id),
-                        Some(&execution_id),
+                        Some(&ctx.project_id),
+                        Some(&ctx.execution_id),
                         "approval.requested",
                         "agent",
-                        Some(agent_work::CHAT_AGENT_ID),
-                        &json!({ "approval_id": approval_id, "tool": tool, "path": path, "operation_hash": hash }),
+                        Some(&ctx.agent_id),
+                        &json!({
+                            "approval_id": approval_id, "tool": tool, "path": proposal.path,
+                            "operation_hash": proposal.operation_hash
+                        }),
                     )?;
                     let event = events::append(
                         &tx,
                         event_types::APPROVAL_REQUESTED,
-                        Some(&project_id),
+                        Some(&ctx.project_id),
                         json!({ "approval": &approval }),
                     )?;
                     tx.commit()?;
@@ -802,181 +951,447 @@ impl ToolService {
             Ok(event) => self.sink.emit(&event).await,
             Err(e) => {
                 self.lock().waiters.remove(&approval_id);
-                return fail(format!(
-                    "CopilOps could not record the change request: {}",
+                return Err(fail(format!(
+                    "CopilOps could not record the request: {}",
                     e.message
-                ));
+                )));
             }
         }
-        let mut activity = ToolActivity {
-            id: invocation_id.to_string(),
-            tool: call.name.clone(),
-            title: title.clone(),
-            status: ActivityStatus::AwaitingApproval,
-            detail: Some("Waiting for your review".into()),
-            approval_id: Some(approval_id.clone()),
-            diff: Some(display_diff),
-        };
         self.emit_activity(&call.conversation_id, activity.clone())
             .await;
+        self.emit_execution(&ctx.execution_id).await;
 
-        let decision = tokio::time::timeout(APPROVAL_TIMEOUT, rx).await;
-        let (invocation_status, output) = match decision {
-            Ok(Ok(ApprovalDecision::Approve)) => {
-                let (path, content, expected) = (
-                    change.path.clone(),
-                    change.new_content.clone(),
-                    change.original_sha.clone(),
-                );
-                let fs_write = fs.clone();
-                let written = tokio::task::spawn_blocking(move || {
-                    fs_write.write_text(&path, &content, Some(expected.as_deref()), Actor::Agent)
-                })
-                .await;
-                match written {
-                    Ok(Ok(_)) => {
-                        activity.status = ActivityStatus::Succeeded;
-                        activity.detail = Some("Approved and applied".into());
-                        let payload = FilesChangedPayload {
-                            project_id: project_id.clone(),
-                            paths: vec![change.path.clone()],
-                        };
-                        self.sink
-                            .emit(&events::ephemeral(
-                                event_types::PROJECT_FILES_CHANGED,
-                                Some(&project_id),
-                                serde_json::to_value(payload).unwrap_or_default(),
-                            ))
-                            .await;
-                        (
-                            "succeeded",
-                            ToolOutput {
-                                ok: true,
-                                text: format!(
-                                    "The user approved the change; {} was updated.",
-                                    change.path
-                                ),
-                            },
-                        )
-                    }
-                    Ok(Err(e)) => {
-                        activity.status = ActivityStatus::Failed;
-                        activity.detail = Some(e.message.clone());
-                        (
-                            "failed",
-                            fail(format!(
-                                "The change was approved but could not be applied: {}",
-                                e.message
-                            )),
-                        )
-                    }
-                    Err(e) => {
-                        activity.status = ActivityStatus::Failed;
-                        activity.detail = Some("The change could not be applied".into());
-                        (
-                            "failed",
-                            fail(format!("The change could not be applied: {e}")),
-                        )
-                    }
-                }
-            }
+        let answer = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+            Ok(Ok(ApprovalDecision::Approve)) => Answer::Approved,
             Ok(Ok(ApprovalDecision::Reject)) => {
-                activity.status = ActivityStatus::Denied;
                 activity.detail = Some("Rejected by you".into());
-                (
-                    "denied",
-                    fail(format!(
-                        "The user rejected this change to {}. Do not make it again unless the user asks.",
-                        change.path
-                    )),
-                )
+                Answer::Rejected
             }
             Ok(Err(_)) => {
-                activity.status = ActivityStatus::Denied;
                 activity.detail = Some("Cancelled".into());
-                (
-                    "cancelled",
-                    fail("The request was cancelled before the user decided."),
-                )
+                Answer::Cancelled
             }
             Err(_) => {
                 self.lock().waiters.remove(&approval_id);
                 self.close_approval(&approval_id, ApprovalStatus::Expired)
                     .await;
-                activity.status = ActivityStatus::Denied;
                 activity.detail = Some("Expired without a decision".into());
-                (
-                    "cancelled",
-                    fail("The user did not review the change in time; it was not applied."),
-                )
+                Answer::Expired
             }
         };
-        let (id, exec, summary, path, ok) = (
-            invocation_id.to_string(),
-            execution_id.clone(),
-            activity.detail.clone(),
-            change.path.clone(),
-            output.ok,
-        );
-        let project = project_id.clone();
+        activity.status = match answer {
+            Answer::Approved => ActivityStatus::Running,
+            _ => ActivityStatus::Denied,
+        };
+        Ok((answer, activity))
+    }
+
+    /// Records how an approved or refused operation ended.
+    async fn settle(
+        &self,
+        call: &ToolCall,
+        ctx: &CallContext,
+        activity: ToolActivity,
+        invocation_status: &'static str,
+        audit: Option<(&'static str, Value)>,
+    ) {
+        let (ctx2, summary) = (ctx.clone(), activity.detail.clone());
         self.record(move |conn| {
-            agent_work::finish_tool_invocation(conn, &id, invocation_status, summary.as_deref())?;
-            agent_work::set_execution_status(conn, &exec, "running")?;
-            if ok {
+            agent_work::finish_tool_invocation(
+                conn,
+                &ctx2.invocation_id,
+                invocation_status,
+                summary.as_deref(),
+            )?;
+            agent_work::set_execution_status(conn, &ctx2.execution_id, "running")?;
+            if let Some((event_type, payload)) = audit {
                 agent_work::audit(
                     conn,
-                    Some(&project),
-                    Some(&exec),
-                    "file.written",
+                    Some(&ctx2.project_id),
+                    Some(&ctx2.execution_id),
+                    event_type,
                     "agent",
-                    Some(agent_work::CHAT_AGENT_ID),
-                    &json!({ "path": path, "sha256": new_sha }),
+                    Some(&ctx2.agent_id),
+                    &payload,
                 )?;
             }
             Ok(())
         })
         .await;
         self.emit_activity(&call.conversation_id, activity).await;
-        output
+        self.emit_execution(&ctx.execution_id).await;
+    }
+
+    /// Edits or creates a file after the user approved exactly that change.
+    async fn run_change(&self, call: &ToolCall, ctx: CallContext, title: String) -> ToolOutput {
+        let prepared = {
+            let (fs, name, args) = (ctx.fs.clone(), call.name.clone(), call.arguments.clone());
+            tokio::task::spawn_blocking(move || prepare_change(&fs, &name, &args)).await
+        };
+        let change = match prepared {
+            Ok(Ok(change)) => change,
+            Ok(Err(e)) => return self.refuse(call, &ctx, &title, e.message).await,
+            Err(e) => return self.refuse(call, &ctx, &title, e.to_string()).await,
+        };
+        let new_sha = workspace::sha256_hex(change.new_content.as_bytes());
+        let original = change.original_sha.as_deref().unwrap_or("new");
+        let proposal = Proposal {
+            title,
+            path: Some(change.path.clone()),
+            diff: Some(clip(change.diff.clone(), MAX_DISPLAY_DIFF)),
+            details: None,
+            operation_hash: workspace::sha256_hex(
+                format!("{}\n{}\n{original}\n{new_sha}", call.name, change.path).as_bytes(),
+            ),
+            risk: RiskLevel::Medium,
+            arguments: json!({ "path": change.path }),
+        };
+        let (answer, mut activity) = match self.ask(call, &ctx, proposal).await {
+            Ok(answered) => answered,
+            Err(output) => return output,
+        };
+        match answer {
+            Answer::Approved => {}
+            Answer::Rejected => {
+                self.settle(call, &ctx, activity, "denied", None).await;
+                return fail(format!(
+                    "The user rejected this change to {}. Do not make it again unless the user asks.",
+                    change.path
+                ));
+            }
+            Answer::Cancelled => {
+                self.settle(call, &ctx, activity, "cancelled", None).await;
+                return fail("The request was cancelled before the user decided.");
+            }
+            Answer::Expired => {
+                self.settle(call, &ctx, activity, "cancelled", None).await;
+                return fail("The user did not review the change in time; it was not applied.");
+            }
+        }
+        let written = {
+            let (fs, path) = (ctx.fs.clone(), change.path.clone());
+            let (content, expected) = (change.new_content, change.original_sha);
+            tokio::task::spawn_blocking(move || {
+                fs.write_text(&path, &content, Some(expected.as_deref()), Actor::Agent)
+            })
+            .await
+            .unwrap_or_else(|e| Err(AppError::internal("write file", e)))
+        };
+        match written {
+            Ok(_) => {
+                activity.status = ActivityStatus::Succeeded;
+                activity.detail = Some("Approved and applied".into());
+                let payload = FilesChangedPayload {
+                    project_id: ctx.project_id.clone(),
+                    paths: vec![change.path.clone()],
+                };
+                self.sink
+                    .emit(&events::ephemeral(
+                        event_types::PROJECT_FILES_CHANGED,
+                        Some(&ctx.project_id),
+                        serde_json::to_value(payload).unwrap_or_default(),
+                    ))
+                    .await;
+                let audit = json!({ "path": change.path, "sha256": new_sha });
+                self.settle(
+                    call,
+                    &ctx,
+                    activity,
+                    "succeeded",
+                    Some(("file.written", audit)),
+                )
+                .await;
+                ToolOutput {
+                    ok: true,
+                    text: format!("The user approved the change; {} was updated.", change.path),
+                }
+            }
+            Err(e) => {
+                activity.status = ActivityStatus::Failed;
+                activity.detail = Some(e.message.clone());
+                self.settle(call, &ctx, activity, "failed", None).await;
+                fail(format!(
+                    "The change was approved but could not be applied: {}",
+                    e.message
+                ))
+            }
+        }
+    }
+
+    /// Proposes a task plan; creates the tasks once the user approved it.
+    async fn run_plan(&self, call: &ToolCall, ctx: CallContext) -> ToolOutput {
+        let title = "Plan tasks for other agents".to_string();
+        let Some(authority) = self.tasks.get().cloned() else {
+            return self
+                .refuse(
+                    call,
+                    &ctx,
+                    &title,
+                    "Task delegation is not available.".into(),
+                )
+                .await;
+        };
+        let plan = &call.arguments;
+        let details = match authority
+            .check_plan(&ctx.project_id, &call.conversation_id, plan)
+            .await
+        {
+            Ok(details) => details,
+            Err(e) => return self.refuse(call, &ctx, &title, e.message).await,
+        };
+        let count = plan["tasks"].as_array().map_or(0, Vec::len);
+        let proposal = Proposal {
+            title: format!("Start {}", counted(count, "task", "tasks")),
+            path: None,
+            diff: None,
+            details: Some(details),
+            operation_hash: workspace::sha256_hex(plan.to_string().as_bytes()),
+            risk: RiskLevel::Medium,
+            arguments: json!({ "goal": plan["goal"], "tasks": count }),
+        };
+        let (answer, mut activity) = match self.ask(call, &ctx, proposal).await {
+            Ok(answered) => answered,
+            Err(output) => return output,
+        };
+        match answer {
+            Answer::Approved => {}
+            Answer::Rejected => {
+                self.settle(call, &ctx, activity, "denied", None).await;
+                return fail(
+                    "The user rejected the plan. Ask what should change instead of proposing it again.",
+                );
+            }
+            Answer::Cancelled | Answer::Expired => {
+                self.settle(call, &ctx, activity, "cancelled", None).await;
+                return fail("The plan was not approved; no task was created.");
+            }
+        }
+        match authority
+            .accept_plan(
+                &ctx.project_id,
+                &call.conversation_id,
+                &ctx.execution_id,
+                plan,
+            )
+            .await
+        {
+            Ok(text) => {
+                activity.status = ActivityStatus::Succeeded;
+                activity.detail = Some("Approved and started".into());
+                let audit = json!({ "goal": plan["goal"], "tasks": count });
+                self.settle(
+                    call,
+                    &ctx,
+                    activity,
+                    "succeeded",
+                    Some(("task.delegated", audit)),
+                )
+                .await;
+                ToolOutput { ok: true, text }
+            }
+            Err(e) => {
+                activity.status = ActivityStatus::Failed;
+                activity.detail = Some(e.message.clone());
+                self.settle(call, &ctx, activity, "failed", None).await;
+                fail(e.message)
+            }
+        }
     }
 
     async fn refuse(
         &self,
         call: &ToolCall,
-        invocation_id: &str,
-        execution_id: &str,
+        ctx: &CallContext,
         title: &str,
         reason: String,
     ) -> ToolOutput {
-        let (id, exec, tool, args, why) = (
-            invocation_id.to_string(),
-            execution_id.to_string(),
-            call.name.clone(),
-            redact_arguments(&call.arguments),
-            reason.clone(),
-        );
-        self.record(move |conn| {
-            agent_work::insert_tool_invocation(
-                conn, &id, &exec, &tool, &args, "", "failed", "deny",
-            )?;
-            agent_work::finish_tool_invocation(conn, &id, "failed", Some(&why))?;
-            Ok(())
-        })
-        .await;
+        {
+            let (ctx, tool, why) = (ctx.clone(), call.name.clone(), reason.clone());
+            let args = redact_arguments(&call.arguments);
+            self.record(move |conn| {
+                let id = &ctx.invocation_id;
+                agent_work::insert_tool_invocation(
+                    conn,
+                    id,
+                    &ctx.execution_id,
+                    &tool,
+                    &args,
+                    "",
+                    "failed",
+                    "deny",
+                )?;
+                agent_work::finish_tool_invocation(conn, id, "failed", Some(&why))
+            })
+            .await;
+        }
         self.emit_activity(
             &call.conversation_id,
             ToolActivity {
-                id: invocation_id.to_string(),
+                id: ctx.invocation_id.clone(),
                 tool: call.name.clone(),
                 title: title.to_string(),
                 status: ActivityStatus::Failed,
                 detail: Some(reason.clone()),
                 approval_id: None,
                 diff: None,
+                details: None,
             },
         )
         .await;
         fail(reason)
+    }
+
+    /// Tools that run at once: reads, waiting for tasks, reporting a blocker.
+    async fn run_allowed(&self, call: &ToolCall, ctx: CallContext, title: String) -> ToolOutput {
+        let arguments = redact_arguments(&call.arguments);
+        {
+            let (ctx, tool, args) = (ctx.clone(), call.name.clone(), arguments.clone());
+            self.record(move |conn| {
+                agent_work::insert_tool_invocation(
+                    conn,
+                    &ctx.invocation_id,
+                    &ctx.execution_id,
+                    &tool,
+                    &args,
+                    "",
+                    "running",
+                    "allow",
+                )
+            })
+            .await;
+        }
+        let mut activity = ToolActivity {
+            id: ctx.invocation_id.clone(),
+            tool: call.name.clone(),
+            title,
+            status: ActivityStatus::Running,
+            detail: None,
+            approval_id: None,
+            diff: None,
+            details: None,
+        };
+        self.emit_activity(&call.conversation_id, activity.clone())
+            .await;
+        let result = match call.name.as_str() {
+            "project_wait_for_tasks" => match self.tasks.get().cloned() {
+                Some(authority) => authority
+                    .wait_for_tasks(&call.conversation_id)
+                    .await
+                    .map(|text| (text, "Finished".to_string())),
+                None => Err(AppError::validation(
+                    "tool",
+                    "Task delegation is not available.",
+                )),
+            },
+            "project_report_blocked" => {
+                let reason = arg_str(&call.arguments, "reason")
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or("The agent gave no reason.");
+                let reason = clip(reason.to_string(), 2000);
+                if let Some(scope) = self.lock().turns.get_mut(&call.conversation_id) {
+                    scope.blocked = Some(reason.clone());
+                }
+                Ok((
+                    "Recorded. Finish with a short report of what you found.".to_string(),
+                    reason,
+                ))
+            }
+            name => run_read_tool(&ctx.fs, name, &call.arguments).await,
+        };
+        let (output, status) = match result {
+            Ok((text, detail)) => {
+                activity.status = ActivityStatus::Succeeded;
+                activity.detail = Some(detail);
+                let text = clip(text, MAX_RESULT_CHARS);
+                (ToolOutput { ok: true, text }, "succeeded")
+            }
+            Err(e) => {
+                activity.status = ActivityStatus::Failed;
+                activity.detail = Some(e.message.clone());
+                (fail(e.message), "failed")
+            }
+        };
+        let audit = json!({ "tool": call.name, "arguments": arguments, "status": status });
+        let (ctx2, summary) = (ctx.clone(), activity.detail.clone());
+        self.record(move |conn| {
+            agent_work::finish_tool_invocation(
+                conn,
+                &ctx2.invocation_id,
+                status,
+                summary.as_deref(),
+            )?;
+            agent_work::audit(
+                conn,
+                Some(&ctx2.project_id),
+                Some(&ctx2.execution_id),
+                "tool.completed",
+                "agent",
+                Some(&ctx2.agent_id),
+                &audit,
+            )
+        })
+        .await;
+        self.emit_activity(&call.conversation_id, activity).await;
+        output
+    }
+
+    /// Authorizes and runs one tool call of a running turn.
+    async fn execute_call(&self, call: ToolCall) -> ToolOutput {
+        let scope = {
+            let state = self.lock();
+            state.turns.get(&call.conversation_id).map(|s| {
+                (
+                    CallContext {
+                        invocation_id: new_id(),
+                        project_id: s.project_id.clone(),
+                        execution_id: s.execution_id.clone(),
+                        agent_id: s.agent_id.clone(),
+                        agent_name: s.agent_name.clone(),
+                        fs: s.fs.clone(),
+                    },
+                    s.allowed.contains(&call.name),
+                )
+            })
+        };
+        let Some((ctx, allowed)) = scope else {
+            return fail("This conversation has no project turn in progress.");
+        };
+        if !allowed {
+            let (ctx2, tool) = (ctx.clone(), call.name.clone());
+            self.record(move |conn| {
+                agent_work::insert_tool_invocation(
+                    conn,
+                    &ctx2.invocation_id,
+                    &ctx2.execution_id,
+                    &tool,
+                    &json!({}),
+                    "",
+                    "denied",
+                    "deny",
+                )?;
+                agent_work::audit(
+                    conn,
+                    Some(&ctx2.project_id),
+                    Some(&ctx2.execution_id),
+                    "tool.denied",
+                    "runtime",
+                    None,
+                    &json!({ "tool": tool, "agent": ctx2.agent_id }),
+                )
+            })
+            .await;
+            return fail(format!(
+                "'{}' is not available to the {} agent.",
+                call.name, ctx.agent_name
+            ));
+        }
+        let title = title_for(&call.name, &call.arguments);
+        match call.name.as_str() {
+            "project_edit_file" | "project_create_file" => self.run_change(&call, ctx, title).await,
+            "project_plan_tasks" => self.run_plan(&call, ctx).await,
+            _ => self.run_allowed(&call, ctx, title).await,
+        }
     }
 }
 
@@ -1000,140 +1415,23 @@ fn redact_arguments(args: &Value) -> Value {
     Value::Object(redacted)
 }
 
+/// The tools of one turn as the provider sees them. The runtime checks every
+/// call again against the turn's own list.
+struct ScopedTools {
+    service: ToolService,
+    allowed: Vec<String>,
+}
+
 #[async_trait]
-impl ToolExecutor for ToolService {
+impl ToolExecutor for ScopedTools {
     fn specs(&self) -> Vec<ToolSpec> {
         tool_specs()
+            .into_iter()
+            .filter(|spec| self.allowed.iter().any(|name| name == spec.name))
+            .collect()
     }
 
     async fn execute(&self, call: ToolCall) -> ToolOutput {
-        let scope = {
-            let state = self.lock();
-            state
-                .turns
-                .get(&call.conversation_id)
-                .map(|s| (s.fs.clone(), s.project_id.clone(), s.execution_id.clone()))
-        };
-        let Some((fs, project_id, execution_id)) = scope else {
-            return fail("This conversation has no project turn in progress.");
-        };
-        let invocation_id = new_id();
-        let title = title_for(&call.name, &call.arguments);
-        if !TOOL_NAMES.contains(&call.name.as_str()) {
-            let (id, exec, tool, project) = (
-                invocation_id.clone(),
-                execution_id.clone(),
-                call.name.clone(),
-                project_id.clone(),
-            );
-            self.record(move |conn| {
-                agent_work::insert_tool_invocation(
-                    conn,
-                    &id,
-                    &exec,
-                    &tool,
-                    &json!({}),
-                    "",
-                    "denied",
-                    "deny",
-                )?;
-                agent_work::audit(
-                    conn,
-                    Some(&project),
-                    Some(&exec),
-                    "tool.denied",
-                    "runtime",
-                    None,
-                    &json!({ "tool": tool }),
-                )
-            })
-            .await;
-            return fail(format!("'{}' is not available in CopilOps.", call.name));
-        }
-        if matches!(
-            call.name.as_str(),
-            "project_edit_file" | "project_create_file"
-        ) {
-            return self
-                .run_change(&call, &invocation_id, fs, project_id, execution_id, title)
-                .await;
-        }
-
-        let arguments = redact_arguments(&call.arguments);
-        {
-            let (id, exec, tool, args) = (
-                invocation_id.clone(),
-                execution_id.clone(),
-                call.name.clone(),
-                arguments.clone(),
-            );
-            self.record(move |conn| {
-                agent_work::insert_tool_invocation(
-                    conn, &id, &exec, &tool, &args, "", "running", "allow",
-                )
-            })
-            .await;
-        }
-        let mut activity = ToolActivity {
-            id: invocation_id.clone(),
-            tool: call.name.clone(),
-            title,
-            status: ActivityStatus::Running,
-            detail: None,
-            approval_id: None,
-            diff: None,
-        };
-        self.emit_activity(&call.conversation_id, activity.clone())
-            .await;
-        let result = run_read_tool(&fs, &call.name, &call.arguments).await;
-        let (output, status) = match result {
-            Ok((text, detail)) => {
-                activity.status = ActivityStatus::Succeeded;
-                activity.detail = Some(detail);
-                (
-                    ToolOutput {
-                        ok: true,
-                        text: clip(text, MAX_RESULT_CHARS),
-                    },
-                    "succeeded",
-                )
-            }
-            Err(e) => {
-                activity.status = ActivityStatus::Failed;
-                activity.detail = Some(e.message.clone());
-                (fail(e.message), "failed")
-            }
-        };
-        let (id, exec, project, tool, summary) = (
-            invocation_id,
-            execution_id,
-            project_id,
-            call.name.clone(),
-            activity.detail.clone(),
-        );
-        self.record(move |conn| {
-            agent_work::finish_tool_invocation(conn, &id, status, summary.as_deref())?;
-            agent_work::audit(
-                conn,
-                Some(&project),
-                Some(&exec),
-                "tool.completed",
-                "agent",
-                Some(agent_work::CHAT_AGENT_ID),
-                &json!({ "tool": tool, "arguments": arguments, "status": status }),
-            )
-        })
-        .await;
-        self.emit_activity(&call.conversation_id, activity).await;
-        output
+        self.service.execute_call(call).await
     }
-}
-
-/// Used by tests and the fake provider to see tool results without a model.
-pub fn describe(output: &ToolOutput) -> String {
-    format!(
-        "{} {}",
-        if output.ok { "ok" } else { "failed" },
-        output.text
-    )
 }

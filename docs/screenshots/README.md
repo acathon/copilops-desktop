@@ -5,6 +5,18 @@ Captured automatically from the real built app by the Playwright end-to-end suit
 Test project folders are created under `C:\Users\Public\copilops-e2e` so no personal
 path appears in the images.
 
+## Phase 4 — Orchestration (`phase-4-orchestration/`)
+
+The whole end-to-end suite is captured again; new in this phase:
+
+| Screenshot | Shows |
+|---|---|
+| `18-review-plan.png` | A task plan waiting for approval |
+| `19-agents-working.png` | Agent dashboard: the main agent and the two agents it delegated to |
+| `20-task-board.png` | Task board with a task waiting for its prerequisites |
+| `21-task-details.png` | Task details: criteria, prerequisites, report |
+| `22-new-task.png` | Creating a task by hand |
+
 ## Phase 3 — Workspace shell (`phase-3-workspace-shell/`)
 
 | Screenshot | Shows |

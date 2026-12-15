@@ -8,22 +8,37 @@ use serde_json::{Value, json};
 
 /// The built-in conversation agent (seeded by migration 0004).
 pub const CHAT_AGENT_ID: &str = "copilot-chat";
-pub const CHAT_AGENT_VERSION: i64 = 1;
 
-pub fn insert_execution(
-    conn: &Connection,
-    id: &str,
-    project_id: &str,
-    conversation_id: &str,
-    provider: &str,
-    scope: &Value,
-) -> AppResult<()> {
+pub struct NewExecution {
+    pub id: String,
+    pub project_id: String,
+    pub conversation_id: String,
+    pub agent_id: String,
+    pub agent_version: u32,
+    pub task_id: Option<String>,
+    pub parent_execution_id: Option<String>,
+    pub provider: String,
+    pub scope: Value,
+}
+
+pub fn insert_execution(conn: &Connection, e: &NewExecution) -> AppResult<()> {
     let now = now_rfc3339();
     conn.execute(
         "INSERT INTO execution (id, project_id, conversation_id, agent_definition_id, agent_definition_version,
-                                provider, status, scope_json, started_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?8)",
-        params![id, project_id, conversation_id, CHAT_AGENT_ID, CHAT_AGENT_VERSION, provider, scope.to_string(), now],
+                                task_id, parent_execution_id, provider, status, scope_json, started_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'running', ?9, ?10, ?10)",
+        params![
+            e.id,
+            e.project_id,
+            e.conversation_id,
+            e.agent_id,
+            e.agent_version,
+            e.task_id,
+            e.parent_execution_id,
+            e.provider,
+            e.scope.to_string(),
+            now
+        ],
     )?;
     Ok(())
 }
@@ -95,6 +110,8 @@ pub struct NewApproval<'a> {
     pub title: &'a str,
     pub path: Option<&'a str>,
     pub diff: Option<&'a str>,
+    pub details: Option<&'a str>,
+    pub agent_name: &'a str,
     pub risk: RiskLevel,
     pub expires_at: &'a str,
 }
@@ -119,7 +136,10 @@ fn status_str(status: ApprovalStatus) -> &'static str {
 }
 
 pub fn insert_approval(conn: &Connection, a: &NewApproval<'_>) -> AppResult<Approval> {
-    let request = json!({ "tool": a.tool, "title": a.title, "path": a.path, "diff": a.diff });
+    let request = json!({
+        "tool": a.tool, "title": a.title, "path": a.path, "diff": a.diff,
+        "details": a.details, "agent": a.agent_name
+    });
     conn.execute(
         "INSERT INTO approval (id, project_id, execution_id, tool_invocation_id, operation_hash, request_json_redacted,
                                risk_level, status, created_at, expires_at, conversation_id)
@@ -159,6 +179,8 @@ fn approval_from_row(r: &Row<'_>) -> rusqlite::Result<Approval> {
         title: text("title").unwrap_or_default(),
         path: text("path"),
         diff: text("diff"),
+        details: text("details"),
+        agent_name: text("agent").unwrap_or_else(|| "GitHub Copilot".into()),
         risk_level: match risk.as_str() {
             "low" => RiskLevel::Low,
             "high" => RiskLevel::High,

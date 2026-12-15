@@ -1,11 +1,13 @@
 // Application state for the renderer. Server state comes only from the runtime
 // protocol; UI preferences are persisted through `settings.*` commands.
 import type {
+  AgentDefinition,
   Approval,
   ApprovalDecision,
   Conversation,
   CopilotStatus,
   EventEnvelope,
+  Execution,
   ExecutionMode,
   FileListResult,
   FileReadResult,
@@ -13,6 +15,8 @@ import type {
   FilesChangedPayload,
   GitDiffResult,
   GitStatusResult,
+  Task,
+  TaskCreateRequest,
   TerminalExitedPayload,
   TerminalOutputPayload,
   ToolActivity,
@@ -73,6 +77,10 @@ export interface TerminalRun {
 
 /** Per-project setting holding the user's instructions for the agent. */
 export const INSTRUCTIONS_KEY = 'project.instructions';
+/** Global limit of delegated agents working at once (read by the runtime's scheduler). */
+export const MAX_CONCURRENT_KEY = 'orchestration.max_concurrent';
+export const DEFAULT_MAX_CONCURRENT = 3;
+const EXECUTION_LIMIT = 100;
 const MAX_TERMINAL_OUTPUT = 200_000;
 
 function upsertActivity(list: ToolActivity[], activity: ToolActivity): ToolActivity[] {
@@ -106,6 +114,12 @@ export interface AppState {
   /** Bumped when files of a project change through CopilOps (panels refresh). */
   filesVersion: Record<string, number>;
   terminalRuns: TerminalRun[];
+  agents: AgentDefinition[];
+  tasks: Task[];
+  /** Recent agent runs, newest first. */
+  executions: Execution[];
+  /** How many delegated agents may work at the same time. */
+  maxConcurrent: number;
   /** The file open in the editor, if any. */
   openFile: { projectId: string; path: string } | null;
 }
@@ -152,12 +166,17 @@ export function mergeConversations(list: Conversation[], incoming: Conversation[
   return [...byId.values()].sort(byRecency);
 }
 
+/** The user's conversations: without the agents' working conversations. */
+export function chats(state: AppState): Conversation[] {
+  return state.conversationList.filter((c) => !c.task_id);
+}
+
 export function conversationsOfProject(state: AppState, projectId: string): Conversation[] {
-  return state.conversationList.filter((c) => c.project_id === projectId);
+  return chats(state).filter((c) => c.project_id === projectId);
 }
 
 export function workConversations(state: AppState): Conversation[] {
-  return state.conversationList.filter((c) => c.session_type === 'work');
+  return chats(state).filter((c) => c.session_type === 'work');
 }
 
 /** The conversation shown for the current mode, or null on the home screen. */
@@ -230,6 +249,10 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     approvals: {},
     filesVersion: {},
     terminalRuns: [],
+    agents: [],
+    tasks: [],
+    executions: [],
+    maxConcurrent: DEFAULT_MAX_CONCURRENT,
     openFile: null,
   };
   const listeners = new Set<() => void>();
@@ -308,6 +331,28 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     set({ approvals: { ...kept, ...pending } });
   }
 
+  async function loadWork(): Promise<void> {
+    const [agents, tasks, executions, limit] = await Promise.all([
+      bridge.request('agent.list', {}),
+      bridge.request('task.list', {}),
+      bridge.request('execution.list', { limit: EXECUTION_LIMIT }),
+      bridge.request('settings.get', { scope: SETTINGS_SCOPE, key: MAX_CONCURRENT_KEY }),
+    ]);
+    const patch: Partial<AppState> = {};
+    if (agents.ok) patch.agents = agents.result.agents;
+    if (tasks.ok) patch.tasks = tasks.result.tasks;
+    if (executions.ok) patch.executions = executions.result.executions;
+    if (limit.ok && typeof limit.result.value === 'number') patch.maxConcurrent = limit.result.value;
+    set(patch);
+  }
+
+  const setTask = (task: Task) =>
+    set({
+      tasks: state.tasks.some((t) => t.id === task.id)
+        ? state.tasks.map((t) => (t.id === task.id ? task : t))
+        : [task, ...state.tasks],
+    });
+
   const setApproval = (approval: Approval) => set({ approvals: { ...state.approvals, [approval.id]: approval } });
 
   const ensureLoaded = (conversationId: string | null) => {
@@ -359,6 +404,7 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
       refreshStatus(),
       refreshCopilot(),
       loadApprovals(),
+      loadWork(),
       loadConversations(),
       ...state.openProjectIds.map((id) => loadConversations(id)),
       ...[state.activeWorkConversationId, ...Object.values(state.activeConversationByProject)]
@@ -441,6 +487,21 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
       case 'approval.decided': {
         const approval = (event.payload as { approval?: Approval } | null)?.approval;
         if (approval) setApproval(approval);
+        break;
+      }
+      case 'task.updated': {
+        const task = (event.payload as { task?: Task } | null)?.task;
+        if (task) setTask(task);
+        break;
+      }
+      case 'execution.updated': {
+        const execution = (event.payload as { execution?: Execution } | null)?.execution;
+        if (!execution) break;
+        set({
+          executions: state.executions.some((e) => e.id === execution.id)
+            ? state.executions.map((e) => (e.id === execution.id ? execution : e))
+            : [execution, ...state.executions].slice(0, EXECUTION_LIMIT),
+        });
         break;
       }
       case 'project.files_changed': {
@@ -746,6 +807,34 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     );
   }
 
+  async function createTask(request: TaskCreateRequest): Promise<RequestOutcome<{ task: Task }>> {
+    const outcome = await bridge.request('task.create', request, { idempotencyKey: crypto.randomUUID() });
+    if (outcome.ok) setTask(outcome.result.task);
+    return outcome;
+  }
+
+  async function startTask(taskId: string): Promise<void> {
+    const outcome = await bridge.request('task.start', { task_id: taskId });
+    if (outcome.ok) setTask(outcome.result.task);
+  }
+
+  async function cancelTask(taskId: string): Promise<void> {
+    const outcome = await bridge.request('task.cancel', { task_id: taskId });
+    if (outcome.ok) setTask(outcome.result.task);
+  }
+
+  function setMaxConcurrent(limit: number): void {
+    set({ maxConcurrent: limit });
+    persist(MAX_CONCURRENT_KEY, limit);
+  }
+
+  /** Opens a conversation that may not be loaded yet (an agent's working conversation). */
+  async function openConversationById(conversationId: string): Promise<void> {
+    if (!state.conversationList.some((c) => c.id === conversationId)) await loadConversation(conversationId);
+    const conversation = state.conversationList.find((c) => c.id === conversationId);
+    if (conversation) openConversation(conversation);
+  }
+
   function openFileInEditor(projectId: string, path: string | null): void {
     set({ openFile: path ? { projectId, path } : null });
   }
@@ -824,6 +913,11 @@ export function createStore(bridge: CopilopsBridge, timers: Timers = defaultTime
     createProject,
     getProject,
     decideApproval,
+    createTask,
+    startTask,
+    cancelTask,
+    setMaxConcurrent,
+    openConversationById,
     gitStatus,
     gitDiff,
     listFiles,

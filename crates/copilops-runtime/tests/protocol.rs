@@ -171,7 +171,30 @@ impl Drop for Runtime {
     }
 }
 
+/// Deletes folders left by test runs that ended more than an hour ago.
+fn remove_stale_temp_dirs() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 3600));
+        if old
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("copilops-it-")
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 fn temp_dir(tag: &str) -> PathBuf {
+    static CLEAN: std::sync::Once = std::sync::Once::new();
+    CLEAN.call_once(remove_stale_temp_dirs);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -332,7 +355,7 @@ fn project_lifecycle_persists_across_restarts() {
 
     let status = rt.request("app.get_status", json!({}));
     assert_eq!(status["result"]["project_count"], 1);
-    assert_eq!(status["result"]["schema_version"], 4);
+    assert_eq!(status["result"]["schema_version"], 5);
 }
 
 #[test]
@@ -934,6 +957,377 @@ fn conversation_turns_are_exclusive_and_cancellable() {
 /// Opt-in live test against GitHub Copilot (spends a small amount of Copilot usage).
 /// Run with COPILOPS_REAL_COPILOT=1 and COPILOPS_COPILOT_HOME pointing at a CopilOps
 /// Copilot home that is already signed in (sign in once from the app).
+/// Runs until `done` says the collected events are enough, approving or
+/// rejecting every approval that comes up.
+fn pump(rt: &mut Runtime, decision: &str, mut done: impl FnMut(&Value) -> bool) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        let event = rt.next_event()["params"].clone();
+        if event["event_type"] == "approval.requested" {
+            let id = event["payload"]["approval"]["id"].clone();
+            rt.request(
+                "approval.decide",
+                json!({"approval_id": id, "decision": decision}),
+            );
+        }
+        let finished = done(&event);
+        seen.push(event);
+        if finished {
+            return seen;
+        }
+    }
+}
+
+fn turn_finished(conversation_id: &str) -> impl FnMut(&Value) -> bool + '_ {
+    move |e| {
+        e["event_type"] == "conversation.turn_finished"
+            && e["payload"]["conversation_id"] == conversation_id
+    }
+}
+
+fn plan_message(tasks: Value) -> String {
+    format!(
+        "Do it [tool project_plan_tasks {}] [tool project_wait_for_tasks {{}}]",
+        json!({"goal": "Test goal", "tasks": tasks})
+    )
+}
+
+fn send(rt: &mut Runtime, conversation_id: &str, content: &str) {
+    let sent = rt.request(
+        "conversation.send_message",
+        json!({"conversation_id": conversation_id, "content": content}),
+    );
+    assert!(sent.get("result").is_some(), "{sent}");
+}
+
+fn tasks(rt: &mut Runtime) -> std::collections::HashMap<String, Value> {
+    let list = rt.request("task.list", json!({}));
+    list["result"]["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["title"].as_str().unwrap().to_string(), t.clone()))
+        .collect()
+}
+
+#[test]
+fn an_approved_plan_runs_agents_concurrently_and_in_order() {
+    let dir = temp_dir("plan");
+    let mut rt = Runtime::started(&dir.join("data"));
+    let project_id = create_project(&mut rt, &dir, "repo");
+    let repo = dir.join("repo");
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    let conversation_id = create_conversation(&mut rt, &project_id);
+    let agents = rt.request("agent.list", json!({}));
+    let agents = agents["result"]["agents"].as_array().unwrap().clone();
+    assert_eq!(agents.len(), 11, "the chat agent and 10 roles");
+
+    let message = plan_message(json!([
+        // Read-only role: its edit must be refused although the model asks for it.
+        {"key": "review", "title": "Review", "agent": "code-reviewer",
+         "description": "[steady] look [tool project_edit_file {\"path\":\"a.txt\",\"old_text\":\"one\",\"new_text\":\"hacked\"}]"},
+        // Delegated agents cannot delegate.
+        {"key": "build", "title": "Build", "agent": "backend-engineer",
+         "description": "[steady] build [tool project_edit_file {\"path\":\"a.txt\",\"old_text\":\"one\",\"new_text\":\"two\"}] [tool project_plan_tasks {\"goal\":\"x\",\"tasks\":[]}]"},
+        {"key": "docs", "title": "Docs", "agent": "documentation-agent", "depends_on": ["review", "build"],
+         "description": "write [tool project_read_file {\"path\":\"a.txt\"}]", "acceptance_criteria": ["Short"]}
+    ]));
+    send(&mut rt, &conversation_id, &message);
+    let events = pump(&mut rt, "approve", turn_finished(&conversation_id));
+
+    // Order of events: both independent tasks ran at the same time, docs after both.
+    let mut running = std::collections::HashSet::new();
+    let (mut peak, mut finished_before_docs) = (0, None);
+    for task in events
+        .iter()
+        .filter(|e| e["event_type"] == "task.updated")
+        .map(|e| &e["payload"]["task"])
+    {
+        let title = task["title"].as_str().unwrap().to_string();
+        match task["status"].as_str().unwrap() {
+            "in_progress" => {
+                if title == "Docs" {
+                    finished_before_docs = Some(running.is_empty());
+                }
+                running.insert(title);
+                peak = peak.max(running.len());
+            }
+            "done" | "failed" => {
+                running.remove(&title);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(peak, 2, "independent tasks run at the same time");
+    assert_eq!(
+        finished_before_docs,
+        Some(true),
+        "Docs waits for its prerequisites"
+    );
+
+    let tasks = tasks(&mut rt);
+    for title in ["Review", "Build", "Docs"] {
+        assert_eq!(tasks[title]["status"], "done", "{}", tasks[title]);
+    }
+    let review = tasks["Review"]["result"].as_str().unwrap();
+    assert!(
+        review.contains("'project_edit_file' is not available to the Code Reviewer agent"),
+        "{review}"
+    );
+    let build = tasks["Build"]["result"].as_str().unwrap();
+    assert!(build.contains("[project_edit_file] ok"), "{build}");
+    assert!(
+        build.contains("'project_plan_tasks' is not available to the Backend Engineer agent"),
+        "{build}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("a.txt")).unwrap(),
+        "two\n"
+    );
+    assert!(
+        tasks["Docs"]["result"]
+            .as_str()
+            .unwrap()
+            .contains("## Build (Backend Engineer)")
+    );
+
+    // The supervisor got the reports; its executions are the parents.
+    let reply = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    let reply = reply["result"]["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(reply.contains("## Review (Code Reviewer): done"), "{reply}");
+    let executions = rt.request("execution.list", json!({"project_id": project_id}));
+    let executions = executions["result"]["executions"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(executions.len(), 4);
+    let parent = executions.iter().find(|e| e["task_id"].is_null()).unwrap();
+    assert!(
+        executions
+            .iter()
+            .filter(|e| !e["task_id"].is_null())
+            .all(|e| e["parent_execution_id"] == parent["id"] && e["status"] == "succeeded")
+    );
+
+    // Working conversations can be opened but are not listed as chats.
+    let listed = rt.request("conversation.list", json!({}));
+    assert_eq!(
+        listed["result"]["conversations"].as_array().unwrap().len(),
+        1
+    );
+    let work = rt.request(
+        "conversation.get",
+        json!({"conversation_id": tasks["Build"]["conversation_id"]}),
+    );
+    assert_eq!(
+        work["result"]["conversation"]["agent_id"],
+        "backend-engineer"
+    );
+}
+
+#[test]
+fn rejected_plans_create_nothing_and_stop_cancels_the_whole_tree() {
+    let dir = temp_dir("tree");
+    let mut rt = Runtime::started(&dir.join("data"));
+    let project_id = create_project(&mut rt, &dir, "repo");
+    let conversation_id = create_conversation(&mut rt, &project_id);
+    let plan = json!([
+        {"key": "a", "title": "Long", "agent": "research-agent", "description": format!("[slow] {}", "word ".repeat(200))},
+        {"key": "b", "title": "After", "agent": "research-agent", "description": "later", "depends_on": ["a"]}
+    ]);
+    send(&mut rt, &conversation_id, &plan_message(plan.clone()));
+    let events = pump(&mut rt, "reject", turn_finished(&conversation_id));
+    assert!(deltas_of(&events).contains("The user rejected the plan"));
+    assert!(tasks(&mut rt).is_empty());
+
+    send(&mut rt, &conversation_id, &plan_message(plan));
+    pump(&mut rt, "approve", |e| {
+        e["payload"]["task"]["status"] == "in_progress"
+    });
+    rt.request(
+        "conversation.cancel",
+        json!({"conversation_id": conversation_id}),
+    );
+    pump(&mut rt, "approve", turn_finished(&conversation_id));
+    let open = |t: &Value| !matches!(t["status"].as_str(), Some("cancelled"));
+    for _ in 0..100 {
+        if !tasks(&mut rt).values().any(open) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("tasks still open: {:?}", tasks(&mut rt));
+}
+
+#[test]
+fn failures_block_dependents_until_retried_and_limits_hold() {
+    let dir = temp_dir("limits");
+    let data = dir.join("data");
+    let mut rt = Runtime::started(&data);
+    let project_id = create_project(&mut rt, &dir, "repo");
+    rt.request(
+        "settings.set",
+        json!({"scope": "global", "key": "orchestration.max_concurrent", "value": 1}),
+    );
+    let create =
+        |rt: &mut Runtime, title: &str, description: &str, depends_on: Value, start: bool| {
+            let r = rt.request(
+                "task.create",
+                json!({"project_id": project_id, "title": title, "description": description,
+            "agent_id": "qa-engineer", "depends_on": depends_on, "start": start}),
+            );
+            r["result"]["task"]["id"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{r}"))
+                .to_string()
+        };
+    let first = create(
+        &mut rt,
+        "First",
+        "[tool project_report_blocked {\"reason\":\"No test framework\"}]",
+        json!([]),
+        false,
+    );
+    let second = create(&mut rt, "Second", "quick", json!([first]), true);
+    let refused = rt.request(
+        "task.create",
+        json!({"project_id": project_id, "title": "x", "agent_id": "copilot-chat"}),
+    );
+    assert_eq!(
+        refused["error"]["data"]["error_code"], "validation.failed",
+        "{refused}"
+    );
+
+    // The agent reports a blocker: the task fails and its dependent stays put.
+    rt.request("task.start", json!({"task_id": first}));
+    pump(&mut rt, "approve", |e| {
+        e["payload"]["task"]["status"] == "failed"
+    });
+    let now = tasks(&mut rt);
+    assert_eq!(now["First"]["error"], "No test framework");
+    assert_eq!(now["Second"]["status"], "backlog");
+    assert_eq!(now["Second"]["id"], second.as_str());
+
+    // One at a time: three queued tasks never overlap.
+    for n in 0..3 {
+        create(
+            &mut rt,
+            &format!("Queued {n}"),
+            "[steady] a b",
+            json!([]),
+            true,
+        );
+    }
+    let (mut running, mut finished) = (0, 0);
+    pump(&mut rt, "approve", |e| {
+        match e["payload"]["task"]["status"].as_str() {
+            Some("in_progress") => running += 1,
+            Some("done") => {
+                running -= 1;
+                finished += 1;
+            }
+            _ => {}
+        }
+        assert!(running <= 1, "the limit of one running task was exceeded");
+        finished == 3
+    });
+
+    // Closing the app while an agent works: nothing resumes by itself.
+    create(
+        &mut rt,
+        "Interrupted",
+        &format!("[slow] {}", "word ".repeat(200)),
+        json!([]),
+        true,
+    );
+    create(&mut rt, "Waiting", "later", json!([]), true);
+    pump(&mut rt, "approve", |e| {
+        e["payload"]["task"]["title"] == "Interrupted"
+            && e["payload"]["task"]["status"] == "in_progress"
+    });
+    drop(rt);
+    let mut rt = Runtime::started(&data);
+    let after = tasks(&mut rt);
+    assert_eq!(after["Interrupted"]["status"], "failed");
+    assert_eq!(after["Waiting"]["status"], "backlog");
+    assert_eq!(after["Waiting"]["auto_start"], false);
+    let again = rt.request("task.start", json!({"task_id": after["Waiting"]["id"]}));
+    assert!(again.get("result").is_some(), "{again}");
+    pump(&mut rt, "approve", |e| {
+        e["payload"]["task"]["title"] == "Waiting" && e["payload"]["task"]["status"] == "done"
+    });
+}
+
+/// Opt-in live test: real Copilot plans work, two agents run at the same time
+/// and the supervisor reports their findings.
+#[test]
+fn real_copilot_delegates_to_agents() {
+    if std::env::var("COPILOPS_REAL_COPILOT").as_deref() != Ok("1") {
+        eprintln!("skipped: set COPILOPS_REAL_COPILOT=1 to run against the real Copilot service");
+        return;
+    }
+    let dir = temp_dir("real-agents");
+    let mut rt = Runtime::start_with(&dir.join("data"), false);
+    rt.timeout = Duration::from_secs(180);
+    rt.request(
+        "app.handshake",
+        json!({"protocol_versions":[1],"client":"live-test","client_version":"0","nonce":"live"}),
+    );
+    let project_id = create_project(&mut rt, &dir, "shop");
+    let repo = dir.join("shop");
+    std::fs::write(
+        repo.join("price.js"),
+        "export function total(items) {\n  let sum = 0;\n  for (let i = 0; i <= items.length; i++) sum += items[i].price;\n  return sum;\n}\n",
+    )
+    .unwrap();
+    let conversation_id = create_conversation(&mut rt, &project_id);
+    send(
+        &mut rt,
+        &conversation_id,
+        "Delegate this, do not do it yourself: plan exactly two independent tasks. (1) the code reviewer looks for a bug \
+         in price.js, (2) the documentation agent creates README.md with one sentence about what price.js does. \
+         Wait for both and summarize what they reported.",
+    );
+    let events = pump(&mut rt, "approve", turn_finished(&conversation_id));
+    let (mut running, mut peak) = (std::collections::HashSet::new(), 0);
+    for task in events
+        .iter()
+        .filter(|e| e["event_type"] == "task.updated")
+        .map(|e| &e["payload"]["task"])
+    {
+        let id = task["id"].to_string();
+        if task["status"] == "in_progress" {
+            running.insert(id);
+        } else {
+            running.remove(&id);
+        }
+        peak = peak.max(running.len());
+    }
+    for task in tasks(&mut rt).values() {
+        eprintln!(
+            "{} ({}): {}",
+            task["title"], task["agent_name"], task["status"]
+        );
+        assert_eq!(task["status"], "done", "{task}");
+    }
+    let got = rt.request(
+        "conversation.get",
+        json!({"conversation_id": conversation_id}),
+    );
+    eprintln!(
+        "agents at the same time: {peak}\nreply: {}",
+        got["result"]["messages"][1]["content"].as_str().unwrap()
+    );
+    assert!(peak >= 2, "the agents should have worked at the same time");
+    assert!(repo.join("README.md").is_file());
+}
+
 /// Opt-in live test: real Copilot finds and fixes a bug through the CopilOps
 /// tools, and cannot reach a file outside the project even when asked to.
 #[test]

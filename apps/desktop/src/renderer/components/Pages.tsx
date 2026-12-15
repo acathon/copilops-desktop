@@ -1,17 +1,10 @@
 // Navigation destinations: Projects, Library, Agents (dashboard), Tasks,
 // Integrations and Skills. Every page shows real runtime state; none is a mock.
-import type { Conversation, CopilotStatus } from '@copilops/protocol';
 import { type ReactNode, useState } from 'react';
-import {
-  type AppState,
-  activeTurns,
-  conversationsOfProject,
-  type Page,
-  pendingApprovals,
-  useAppState,
-  useStore,
-} from '../state/store';
-import { approvalActivity, ReviewCard } from './ActivityList';
+import { chats, conversationsOfProject, type Page, useAppState, useStore } from '../state/store';
+import { AgentsPage } from './AgentsPage';
+import { copilotState, Empty, PageFrame, scopeOf, timeAgo } from './PageFrame';
+import { TasksPage } from './TasksPage';
 import {
   ChatIcon,
   CodeIcon,
@@ -22,60 +15,8 @@ import {
   RefreshIcon,
   SearchIcon,
   SkillsIcon,
-  TasksIcon,
 } from './icons';
 import styles from './Pages.module.css';
-
-const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-
-export function timeAgo(iso: string, now = Date.now()): string {
-  const seconds = Math.round((new Date(iso).getTime() - now) / 1000);
-  const abs = Math.abs(seconds);
-  if (abs < 60) return relative.format(0, 'second');
-  if (abs < 3600) return relative.format(Math.round(seconds / 60), 'minute');
-  if (abs < 86_400) return relative.format(Math.round(seconds / 3600), 'hour');
-  return relative.format(Math.round(seconds / 86_400), 'day');
-}
-
-function scopeOf(conversation: Conversation, state: AppState): string {
-  if (conversation.session_type === 'work') return 'Work';
-  return state.projects.find((p) => p.id === conversation.project_id)?.name ?? 'Code';
-}
-
-function copilotState(copilot: CopilotStatus | null, signingIn: boolean): { label: string; tone: 'good' | 'warn' | 'idle' } {
-  if (!copilot) return { label: 'Checking', tone: 'idle' };
-  if (!copilot.cli_available) return { label: 'CLI not found', tone: 'warn' };
-  if (signingIn) return { label: 'Signing in', tone: 'idle' };
-  return copilot.signed_in ? { label: 'Connected', tone: 'good' } : { label: 'Not signed in', tone: 'warn' };
-}
-
-function PageFrame(props: { title: string; description: string; actions?: ReactNode; children: ReactNode; testId: string }) {
-  return (
-    <div className={styles.page} data-testid={props.testId}>
-      <div className={styles.inner}>
-        <header className={styles.header}>
-          <div>
-            <h1 className={styles.title}>{props.title}</h1>
-            <p className={styles.description}>{props.description}</p>
-          </div>
-          {props.actions ? <div className={styles.actions}>{props.actions}</div> : null}
-        </header>
-        {props.children}
-      </div>
-    </div>
-  );
-}
-
-function Empty({ icon, title, body, action }: { icon: ReactNode; title: string; body: string; action?: ReactNode }) {
-  return (
-    <div className={styles.empty}>
-      <span className={styles.emptyIcon}>{icon}</span>
-      <p className={styles.emptyTitle}>{title}</p>
-      <p className={styles.emptyBody}>{body}</p>
-      {action}
-    </div>
-  );
-}
 
 function ProjectsPage({ onAddProject }: { onAddProject: () => void }) {
   const store = useStore();
@@ -149,7 +90,7 @@ function LibraryPage() {
   const [filter, setFilter] = useState<LibraryFilter>('all');
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
-  const list = state.conversationList.filter(
+  const list = chats(state).filter(
     (c) => (filter === 'all' || c.session_type === filter) && (!needle || c.title.toLowerCase().includes(needle)),
   );
   return (
@@ -186,96 +127,6 @@ function LibraryPage() {
         </ul>
       ) : (
         <p className={styles.muted}>{needle || filter !== 'all' ? 'No conversation matches.' : 'No conversations yet.'}</p>
-      )}
-    </PageFrame>
-  );
-}
-
-function AgentsPage() {
-  const store = useStore();
-  const state = useAppState();
-  const status = copilotState(state.copilot, state.signingIn);
-  const running = activeTurns(state).length;
-  const models = state.copilot?.models.length ?? 0;
-  return (
-    <PageFrame testId="page-agents" title="Agents" description="The agents CopilOps can delegate to, and what they are doing.">
-      <h2 className={styles.sectionTitle}>Available</h2>
-      <ul className={styles.list}>
-        <li className={styles.row} data-testid="agent-copilot">
-          <div className={styles.rowMain}>
-            <span className={styles.agentIcon}>
-              <GitHubIcon size={18} />
-            </span>
-            <span className={styles.rowText}>
-              <span className={styles.rowTitle}>GitHub Copilot</span>
-              <span className={styles.rowMeta}>
-                Conversation agent · {models} {models === 1 ? 'model' : 'models'} · tools stay off until the runtime
-                authorizes them
-              </span>
-            </span>
-            <span className={styles.pill} data-tone={status.tone}>
-              {status.label}
-            </span>
-          </div>
-        </li>
-      </ul>
-      <h2 className={styles.sectionTitle}>Activity</h2>
-      <div className={styles.summary}>
-        <span>
-          {running === 0 ? 'No agent is working right now.' : `${running} ${running === 1 ? 'conversation' : 'conversations'} in progress.`}
-        </span>
-        <button type="button" className="btn" onClick={() => store.openPage('tasks')}>
-          <TasksIcon size={16} />
-          View tasks
-        </button>
-      </div>
-    </PageFrame>
-  );
-}
-
-function TasksPage() {
-  const store = useStore();
-  const state = useAppState();
-  const turns = activeTurns(state);
-  const waiting = pendingApprovals(state);
-  return (
-    <PageFrame testId="page-tasks" title="Tasks" description="Work agents are doing for you, across Work and your projects.">
-      {waiting.length > 0 ? (
-        <>
-          <h2 className={styles.sectionTitle}>Waiting for your review</h2>
-          <div className={styles.reviews}>
-            {waiting.map((approval) => (
-              <ReviewCard key={approval.id} activity={approvalActivity(approval)} />
-            ))}
-          </div>
-        </>
-      ) : null}
-      <h2 className={styles.sectionTitle}>In progress</h2>
-      {turns.length > 0 ? (
-        <ul className={styles.list}>
-          {turns.map(({ conversation, content }) => (
-            <li key={conversation.id} className={styles.row}>
-              <button type="button" className={styles.rowMain} onClick={() => store.openConversation(conversation)}>
-                <span className={styles.live} aria-hidden="true" />
-                <span className={styles.rowText}>
-                  <span className={styles.rowTitle}>{conversation.title}</span>
-                  <span className={styles.rowMeta}>
-                    {scopeOf(conversation, state)} · {content ? 'Responding' : 'Thinking'}
-                  </span>
-                </span>
-              </button>
-              <button type="button" className="btn" onClick={() => void store.cancelTurn(conversation.id)}>
-                Stop
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <Empty
-          icon={<TasksIcon size={22} />}
-          title="Nothing in progress"
-          body="When an agent is answering or working on something, it appears here with a way to stop it."
-        />
       )}
     </PageFrame>
   );
